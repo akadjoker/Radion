@@ -11,13 +11,15 @@ using namespace Radion;
 namespace
 {
 
+const GLint UniformViewProjection = 0;
+
 const char* kBatchVertexShader = R"glsl(
 #version 450 core
 
 layout(location = 0) in vec3 aPosition;
 layout(location = 1) in vec4 aColor;
 
-uniform mat4 uViewProjection;
+layout(location = 0) uniform mat4 uViewProjection;
 
 out vec4 vColor;
 
@@ -217,8 +219,7 @@ void MiniBatch::flush(const glm::mat4& viewProjection)
     }
 
     glUseProgram(mShaderProgram);
-    glUniformMatrix4fv(glGetUniformLocation(mShaderProgram, "uViewProjection"), 1, GL_FALSE,
-                        glm::value_ptr(viewProjection));
+    glUniformMatrix4fv(UniformViewProjection, 1, GL_FALSE, glm::value_ptr(viewProjection));
 
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);

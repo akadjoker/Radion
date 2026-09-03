@@ -13,6 +13,29 @@ using namespace Radion;
 namespace
 {
 
+enum MiniUniform : GLint
+{
+    UniformModel = 0,
+    UniformView = 1,
+    UniformProjection = 2,
+    UniformNormalMatrix = 3,
+    UniformDebugView = 4,
+    UniformFacetedShading = 5,
+    UniformUnlit = 6,
+    UniformLightDirection = 7,
+    UniformLightIntensity = 8,
+    UniformAmbientColor = 9,
+    UniformAmbientIntensity = 10,
+    UniformCameraPos = 11,
+    UniformShadingMode = 12,
+    UniformAlpha = 13,
+    UniformTint = 14,
+    UniformPointPass = 15,
+    UniformPointColor = 16,
+    UniformSelectedPointColor = 17,
+    UniformBonePalette = 32
+};
+
 const char* kMiniVertexShader = R"glsl(
 #version 450 core
 
@@ -24,11 +47,11 @@ layout(location = 4) in vec4 aJoints;
 layout(location = 5) in vec4 aWeights;
 layout(location = 6) in float aSelected;
 
-uniform mat4 uModel;
-uniform mat4 uView;
-uniform mat4 uProjection;
-uniform mat3 uNormalMatrix;
-uniform mat4 uBonePalette[128]; // kMiniRendererMaxBones, matched in MiniRenderer.h
+layout(location = 0) uniform mat4 uModel;
+layout(location = 1) uniform mat4 uView;
+layout(location = 2) uniform mat4 uProjection;
+layout(location = 3) uniform mat3 uNormalMatrix;
+layout(location = 32) uniform mat4 uBonePalette[128]; // kMiniRendererMaxBones, matched in MiniRenderer.h
 
 out VS_OUT {
     vec3 positionWS;
@@ -81,28 +104,28 @@ in VS_OUT {
 
 out vec4 outColor;
 
-uniform int uDebugView; // 0 = off, 1 = normals, 2 = tangents, 3 = uvs
-uniform bool uFacetedShading;
-uniform bool uUnlit;
+layout(location = 4) uniform int uDebugView; // 0 = off, 1 = normals, 2 = tangents, 3 = uvs
+layout(location = 5) uniform bool uFacetedShading;
+layout(location = 6) uniform bool uUnlit;
 
 layout(binding = 0) uniform sampler2D uAlbedoMap;
 layout(binding = 1) uniform sampler2D uNormalMap;
 layout(binding = 2) uniform sampler2D uRoughnessMap;
 layout(binding = 3) uniform sampler2D uMetallicMap;
 
-uniform vec3 uLightDirection;
-uniform float uLightIntensity;
-uniform vec3 uAmbientColor;
-uniform float uAmbientIntensity;
-uniform vec3 uCameraPos;
+layout(location = 7) uniform vec3 uLightDirection;
+layout(location = 8) uniform float uLightIntensity;
+layout(location = 9) uniform vec3 uAmbientColor;
+layout(location = 10) uniform float uAmbientIntensity;
+layout(location = 11) uniform vec3 uCameraPos;
 
-uniform int uShadingMode; // 0 = solid (N.L only), 1 = textured (full PBR)
-uniform float uAlpha;
-uniform vec3 uTint;
+layout(location = 12) uniform int uShadingMode; // 0 = solid (N.L only), 1 = textured (full PBR)
+layout(location = 13) uniform float uAlpha;
+layout(location = 14) uniform vec3 uTint;
 
-uniform bool uPointPass; // the GL_POINTS overlay: flat colour, selection aware
-uniform vec3 uPointColor;
-uniform vec3 uSelectedPointColor;
+layout(location = 15) uniform bool uPointPass; // the GL_POINTS overlay: flat colour, selection aware
+layout(location = 16) uniform vec3 uPointColor;
+layout(location = 17) uniform vec3 uSelectedPointColor;
 
 const float PI = 3.14159265359;
 
@@ -529,43 +552,40 @@ void MiniRenderer::renderViewport(const MeshData* mesh,
     glUseProgram(mShaderProgram);
 
     const glm::mat4 model(1.0f);
-    glUniformMatrix4fv(glGetUniformLocation(mShaderProgram, "uModel"), 1, GL_FALSE, glm::value_ptr(model));
-    glUniformMatrix4fv(glGetUniformLocation(mShaderProgram, "uView"), 1, GL_FALSE, glm::value_ptr(viewMatrix));
-    glUniformMatrix4fv(glGetUniformLocation(mShaderProgram, "uProjection"), 1, GL_FALSE,
-                        glm::value_ptr(projectionMatrix));
+    glUniformMatrix4fv(UniformModel, 1, GL_FALSE, glm::value_ptr(model));
+    glUniformMatrix4fv(UniformView, 1, GL_FALSE, glm::value_ptr(viewMatrix));
+    glUniformMatrix4fv(UniformProjection, 1, GL_FALSE, glm::value_ptr(projectionMatrix));
 
     const glm::mat3 normalMatrix = glm::transpose(glm::inverse(glm::mat3(model)));
-    glUniformMatrix3fv(glGetUniformLocation(mShaderProgram, "uNormalMatrix"), 1, GL_FALSE,
-                        glm::value_ptr(normalMatrix));
+    glUniformMatrix3fv(UniformNormalMatrix, 1, GL_FALSE, glm::value_ptr(normalMatrix));
 
     if (params.bonePalette && params.boneCount > 0)
     {
         const u32 count = params.boneCount < kMiniRendererMaxBones ? params.boneCount : kMiniRendererMaxBones;
-        glUniformMatrix4fv(glGetUniformLocation(mShaderProgram, "uBonePalette"), static_cast<GLsizei>(count),
-                            GL_FALSE, glm::value_ptr(params.bonePalette[0]));
+        glUniformMatrix4fv(UniformBonePalette, static_cast<GLsizei>(count), GL_FALSE,
+                            glm::value_ptr(params.bonePalette[0]));
     }
     else
     {
         const glm::mat4 identity(1.0f);
-        glUniformMatrix4fv(glGetUniformLocation(mShaderProgram, "uBonePalette"), 1, GL_FALSE,
-                            glm::value_ptr(identity));
+        glUniformMatrix4fv(UniformBonePalette, 1, GL_FALSE, glm::value_ptr(identity));
     }
 
-    glUniform3fv(glGetUniformLocation(mShaderProgram, "uLightDirection"), 1, glm::value_ptr(mConfig.lightDirection));
-    glUniform1f(glGetUniformLocation(mShaderProgram, "uLightIntensity"), mConfig.lightIntensity);
-    glUniform3fv(glGetUniformLocation(mShaderProgram, "uAmbientColor"), 1, glm::value_ptr(mConfig.ambientColor));
-    glUniform1f(glGetUniformLocation(mShaderProgram, "uAmbientIntensity"), mConfig.ambientIntensity);
-    glUniform3fv(glGetUniformLocation(mShaderProgram, "uCameraPos"), 1, glm::value_ptr(cameraPos));
+    glUniform3fv(UniformLightDirection, 1, glm::value_ptr(mConfig.lightDirection));
+    glUniform1f(UniformLightIntensity, mConfig.lightIntensity);
+    glUniform3fv(UniformAmbientColor, 1, glm::value_ptr(mConfig.ambientColor));
+    glUniform1f(UniformAmbientIntensity, mConfig.ambientIntensity);
+    glUniform3fv(UniformCameraPos, 1, glm::value_ptr(cameraPos));
 
     const f32 effectiveAlpha = (params.xray && params.alpha >= 1.0f) ? 0.35f : params.alpha;
 
     const int shadingMode = params.mode == MiniRenderMode::Textured ? 1 : 0;
-    glUniform1i(glGetUniformLocation(mShaderProgram, "uShadingMode"), shadingMode);
-    glUniform1f(glGetUniformLocation(mShaderProgram, "uAlpha"), effectiveAlpha);
-    glUniform3fv(glGetUniformLocation(mShaderProgram, "uTint"), 1, glm::value_ptr(params.tint));
-    glUniform1i(glGetUniformLocation(mShaderProgram, "uDebugView"), static_cast<int>(params.debugView));
-    glUniform1i(glGetUniformLocation(mShaderProgram, "uFacetedShading"), params.facetedShading ? 1 : 0);
-    glUniform1i(glGetUniformLocation(mShaderProgram, "uUnlit"), params.unlit ? 1 : 0);
+    glUniform1i(UniformShadingMode, shadingMode);
+    glUniform1f(UniformAlpha, effectiveAlpha);
+    glUniform3fv(UniformTint, 1, glm::value_ptr(params.tint));
+    glUniform1i(UniformDebugView, static_cast<int>(params.debugView));
+    glUniform1i(UniformFacetedShading, params.facetedShading ? 1 : 0);
+    glUniform1i(UniformUnlit, params.unlit ? 1 : 0);
 
     if (shadingMode == 1)
         bindMaterialTextures(materialForSubmesh(*mesh, 0), mWhiteTexture, mFlatNormalTexture);
@@ -605,7 +625,6 @@ void MiniRenderer::renderViewport(const MeshData* mesh,
         (colorPerSubmesh || texturedPerSubmesh || params.submeshVisible) && !mesh->submeshes.empty();
     if (perSubmesh)
     {
-        const GLint tintLocation = glGetUniformLocation(mShaderProgram, "uTint");
         for (u32 i = 0; i < static_cast<u32>(mesh->submeshes.size()); ++i)
         {
             if (params.submeshVisible && i < params.submeshVisibleCount && !params.submeshVisible[i])
@@ -614,7 +633,7 @@ void MiniRenderer::renderViewport(const MeshData* mesh,
             if (texturedPerSubmesh)
                 bindMaterialTextures(materialForSubmesh(*mesh, i), mWhiteTexture, mFlatNormalTexture);
             const glm::vec3 tint = colorPerSubmesh ? params.tint * colorForSubmesh(i) : params.tint;
-            glUniform3fv(tintLocation, 1, glm::value_ptr(tint));
+            glUniform3fv(UniformTint, 1, glm::value_ptr(tint));
             glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(submesh.indexCount), GL_UNSIGNED_INT,
                           reinterpret_cast<const void*>(static_cast<uintptr_t>(submesh.indexOffset) *
                                                         sizeof(u32)));
@@ -630,13 +649,13 @@ void MiniRenderer::renderViewport(const MeshData* mesh,
     // "Wireframe"/vertex overlays are exactly this, geometry drawn twice.
     if (params.showWireframeOverlay && params.mode != MiniRenderMode::Wireframe)
     {
-        glUniform1i(glGetUniformLocation(mShaderProgram, "uDebugView"), 0);
-        glUniform1i(glGetUniformLocation(mShaderProgram, "uUnlit"), 0);
-        glUniform1i(glGetUniformLocation(mShaderProgram, "uShadingMode"), 0);
-        glUniform1f(glGetUniformLocation(mShaderProgram, "uAmbientIntensity"), 1.0f);
-        glUniform3f(glGetUniformLocation(mShaderProgram, "uAmbientColor"), 1.0f, 1.0f, 1.0f);
-        glUniform1f(glGetUniformLocation(mShaderProgram, "uLightIntensity"), 0.0f);
-        glUniform3f(glGetUniformLocation(mShaderProgram, "uTint"), 0.05f, 0.05f, 0.05f);
+        glUniform1i(UniformDebugView, 0);
+        glUniform1i(UniformUnlit, 0);
+        glUniform1i(UniformShadingMode, 0);
+        glUniform1f(UniformAmbientIntensity, 1.0f);
+        glUniform3f(UniformAmbientColor, 1.0f, 1.0f, 1.0f);
+        glUniform1f(UniformLightIntensity, 0.0f);
+        glUniform3f(UniformTint, 0.05f, 0.05f, 0.05f);
         glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
         glEnable(GL_POLYGON_OFFSET_LINE);
         glPolygonOffset(-1.0f, -1.0f);
@@ -647,12 +666,10 @@ void MiniRenderer::renderViewport(const MeshData* mesh,
 
     if (params.showVertexPoints)
     {
-        glUniform1i(glGetUniformLocation(mShaderProgram, "uDebugView"), 0);
-        glUniform1i(glGetUniformLocation(mShaderProgram, "uPointPass"), 1);
-        glUniform3fv(glGetUniformLocation(mShaderProgram, "uPointColor"), 1,
-                     glm::value_ptr(params.vertexColor));
-        glUniform3fv(glGetUniformLocation(mShaderProgram, "uSelectedPointColor"), 1,
-                     glm::value_ptr(params.selectedVertexColor));
+        glUniform1i(UniformDebugView, 0);
+        glUniform1i(UniformPointPass, 1);
+        glUniform3fv(UniformPointColor, 1, glm::value_ptr(params.vertexColor));
+        glUniform3fv(UniformSelectedPointColor, 1, glm::value_ptr(params.selectedVertexColor));
         // A vertex sits exactly on the surface it belongs to: under the main
         // pass's GL_LESS it would fail its own mesh's depth and never appear.
         // Depth writes stay off so the points do not occlude the overlays
@@ -663,7 +680,7 @@ void MiniRenderer::renderViewport(const MeshData* mesh,
         glPointSize(params.vertexPointSize); // fixed-function size - GL_PROGRAM_POINT_SIZE stays off, the shader sets no gl_PointSize
         glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(mVertexCount));
         glDepthFunc(GL_LESS);
-        glUniform1i(glGetUniformLocation(mShaderProgram, "uPointPass"), 0);
+        glUniform1i(UniformPointPass, 0);
     }
 
     glBindVertexArray(0);
