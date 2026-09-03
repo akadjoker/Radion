@@ -1,0 +1,22 @@
+{
+    "activeScene": "Scenes/sponza.scene.json",
+    "assetRoot": "Assets",
+    "format": "radion-project",
+    "name": "sponza",
+    "scenes": [
+        "Scenes/NewScene.scene.json",
+        "Scenes/NewScene2.scene.json",
+        "Scenes/sponza.scene.json",
+        "Scenes/NewScene3.scene.json"
+    ],
+    "searchPaths": [
+        "/media/projectos/projects/cpp/radion-examples/assets/models/sponza",
+        "/media/projectos/projects/cpp/radion-examples/assets/models/sponza/textures",
+        "/media/projectos/projects/cpp/radion-examples/assets/models/DamagedHelmet/glTF",
+        "/media/projectos/projects/cpp/radion-examples/assets/models/powerplant",
+        "/media/projectos/projects/cpp/radion-examples/assets/models/powerplant/textures",
+        "/media/projectos/assets/bistro",
+        "/media/projectos/projects/cpp/Radion/scenes/sponza/Assets"
+    ],
+    "version": 1
+}
