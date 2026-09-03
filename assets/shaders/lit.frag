@@ -885,18 +885,13 @@ float RectSolidAngle(vec3 P, vec3 p0, vec3 p1, vec3 p2, vec3 p3, out float facin
     return clamp(g0 + g1 + g2 + g3 - 2.0 * 3.14159265, 0.0, 6.2831853);
 }
 
-#ifdef HAS_DECALS
 layout(binding = 9)  uniform sampler2DArray uDecalAlbedo;
 layout(binding = 10) uniform sampler2DArray uDecalNormal;
 layout(binding = 11) uniform sampler2DArray uDecalSurface;
-#endif
 
 void ApplyDecals(vec3 P, inout vec3 N, inout vec3 albedo,
                  inout float roughness, inout float metallic)
 {
-#ifndef HAS_DECALS
-    return;
-#else
     if (uDecalsOn == 0) return;
 
     vec3 P_dx = dFdx(P);
@@ -983,7 +978,6 @@ void ApplyDecals(vec3 P, inout vec3 N, inout vec3 albedo,
 
     if (accBumpA > 0.0)
         N = normalize(N + accBump);
-#endif
 }
 
 vec3 EvaluateEntityLights(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness, float metallic)
