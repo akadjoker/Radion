@@ -121,9 +121,10 @@ layout(std140, binding = 5) uniform Lighting
 #define uTileCount   ivec2(uLightingTileGrid.xy)
 #define uDecalsOn    int(uLightingTileGrid.z)
 
+// Only the albedo array is read here - an unlit surface has no normal or
+// surface response for a decal to modify. Declaring the other two costs
+// registers in every unlit fragment for samplers nothing fetches.
 layout(binding = 9)  uniform sampler2DArray uDecalAlbedo;
-layout(binding = 10) uniform sampler2DArray uDecalNormal;
-layout(binding = 11) uniform sampler2DArray uDecalSurface;
 
 void ApplyDecals(vec3 P, inout vec3 albedo)
 {

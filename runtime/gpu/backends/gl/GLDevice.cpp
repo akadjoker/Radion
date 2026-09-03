@@ -1772,9 +1772,19 @@ void GLDevice::setPipeline(PipelineHandle handle)
 
 void GLDevice::setViewport(const Viewport& viewport)
 {
+    // setTarget() sets a viewport of its own from the target's size, and
+    // almost every caller then sets the one it actually wants - so the pair
+    // below ran twice per target bind, the first time for nothing.
+    if (mViewportKnown && mViewport.x == viewport.x && mViewport.y == viewport.y &&
+        mViewport.width == viewport.width && mViewport.height == viewport.height &&
+        mViewport.minDepth == viewport.minDepth && mViewport.maxDepth == viewport.maxDepth)
+        return;
+
     glViewport(static_cast<GLint>(viewport.x), static_cast<GLint>(viewport.y),
                static_cast<GLsizei>(viewport.width), static_cast<GLsizei>(viewport.height));
     glDepthRangef(viewport.minDepth, viewport.maxDepth);
+    mViewport = viewport;
+    mViewportKnown = true;
 }
 
 void GLDevice::setScissor(const Rect& rect)
@@ -2292,6 +2302,7 @@ void GLDevice::invalidateState()
     mStateKnown = false;
     mScissorEnabled = false;
     mClipDistanceEnabled = false;
+    mViewportKnown = false;
 }
 
 const GPUStats& GLDevice::stats() const

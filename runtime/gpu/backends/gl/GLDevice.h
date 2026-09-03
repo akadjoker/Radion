@@ -217,6 +217,8 @@ private:
     bool mScissorEnabled = false;
     bool mClipDistanceEnabled = false;
     Rect mScissorRect;
+    Viewport mViewport;
+    bool mViewportKnown = false;
     bool mInitialized = false;
     GLuint mTimerQueries[TimerQueryCount] = {};
     bool mTimerPending[TimerQueryCount] = {};
