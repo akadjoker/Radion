@@ -398,6 +398,9 @@ private:
     // reported to the profiler from update(), since the frame they belong to
     // is already closed by the time they run.
     f32 mOverlayMilliseconds = 0.0f;
+    // The built-in panels' share of the overlay total, so a slow panel is
+    // told apart from slow ImGui geometry.
+    f32 mPanelMilliseconds = 0.0f;
     f32 mPresentMilliseconds = 0.0f;
     // Built on the first loading frame and kept for the rest of the run: a
     // level reload wants it again, and it is a few kilobytes.

@@ -328,6 +328,7 @@ bool Engine::update()
     Profiler::getSingleton().beginFrame();
     // The previous frame's tail, one frame late - see flip().
     Profiler::getSingleton().addSample("ImGui (frame anterior)", mOverlayMilliseconds);
+    Profiler::getSingleton().addSample("Builtin panels (frame anterior)", mPanelMilliseconds);
     Profiler::getSingleton().addSample("Present (frame anterior)", mPresentMilliseconds);
     DebugDraw().clear();
     ScreenDraws().clear();
@@ -1195,6 +1196,12 @@ void Engine::flip(const RenderList* profileList)
         setRenderResolution(resolution);
         mImGui.drawSky(mSky);
     }
+    // Split out of the overlay total the same way, and for the same reason:
+    // the frame this belongs to is already closed, so it can only be billed
+    // into the next one.
+    const u64 panelsEnd = SDL_GetPerformanceCounter();
+    mPanelMilliseconds =
+        static_cast<f32>((panelsEnd - overlayStart) * 1000.0 / SDL_GetPerformanceFrequency());
     if (mImGuiVisible)
     {
         ExternalGLScope scope(*mGpu);
