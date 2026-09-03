@@ -120,7 +120,6 @@ private:
     u32 mResolution = 0;
     ShadowSkipReason mSkipReason = ShadowSkipReason::None;
     u32 mFrameIndex = 0;
-    bool mAtlasNeedsClear = true;
 
     // Rebuilt for each cascade in turn - they are drawn one at a time, never
     // concurrently, so one reused list costs less than four and behaves the

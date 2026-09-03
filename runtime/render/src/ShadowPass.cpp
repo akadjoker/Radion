@@ -67,7 +67,6 @@ bool ShadowPass::createResources()
     if (!mTarget.valid())
         return false;
     mResolution = resolution;
-    mAtlasNeedsClear = true;
     return true;
 }
 
@@ -228,14 +227,11 @@ void ShadowPass::execute(ShadowCasterSource& casters, FrameContext& frame, Depth
     shadowFrame.clipPlane = glm::vec4(0.0f);
     ClearValue clear;
     clear.bits = ClearDepth;
-    const bool fullClear = mAtlasNeedsClear;
-    if (fullClear)
-    {
-        gpu.setTarget(mTarget, clear);
-        mAtlasNeedsClear = false;
-    }
-    else
-        gpu.setTarget(mTarget);
+    // One clear of the whole atlas rather than one scissored clear per
+    // cascade: the cascades tile the atlas between them, so the four regions
+    // add up to the same pixels, and a scissored clear gives up the driver's
+    // fast depth clear to do it.
+    gpu.setTarget(mTarget, clear);
     static constexpr const char* cascadeScopes[MaxShadowCascades] = {
         "Shadow cascade 0", "Shadow cascade 1", "Shadow cascade 2", "Shadow cascade 3"};
     for (u32 cascade = 0; cascade < cascades.count; ++cascade)
@@ -243,14 +239,6 @@ void ShadowPass::execute(ShadowCasterSource& casters, FrameContext& frame, Depth
         GPUProfileScope cascadeScope(cascadeScopes[cascade]);
         const DirectionalShadowRegion region =
             directionalShadowRegion(mResolution, cascades.count, cascade);
-        if (!fullClear)
-        {
-            GPUProfileScope clearScope("Shadow clear");
-            gpu.clearRegion(mTarget,
-                            {static_cast<s32>(region.x), static_cast<s32>(region.y),
-                             static_cast<s32>(region.width), static_cast<s32>(region.height)},
-                            clear);
-        }
         const f32 minCasterExtent = 2.0f * cascades.texelSize[cascade];
         {
         RADION_PROFILE_SCOPE("Shadow caster list");
