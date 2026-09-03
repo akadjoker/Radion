@@ -1495,7 +1495,7 @@ void InspectorPanel::drawVoxelWorldComponent(VoxelWorldComponent& voxelWorld)
     }
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Where the two ridged noise fields have to meet before a tunnel opens. "
-                          "Lower carves more; 0.86 removes about 6% of the underground.");
+                          "Lower carves more; 0.86 removes about 6%% of the underground.");
     int caveCeiling = voxelWorld.caveCeiling();
     if (ImGui::DragInt("Cave ceiling", &caveCeiling, 1.0f, 0, 32))
     {
@@ -1545,7 +1545,7 @@ void InspectorPanel::drawVoxelWorldComponent(VoxelWorldComponent& voxelWorld)
     }
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Per-vertex corner shading baked by the mesher. It also enters the "
-                          "greedy merge key, so it costs geometry: measured at +75% vertices "
+                          "greedy merge key, so it costs geometry: measured at +75%% vertices "
                           "over a chunk radius of six. Turn it off to see what that buys.");
 
     ImGui::SeparatorText("Bounds");
