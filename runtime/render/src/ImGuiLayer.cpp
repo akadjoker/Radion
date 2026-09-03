@@ -41,7 +41,7 @@ bool ImGuiLayer::initialize(Platform::Window& window)
     // ImGui::StyleColorsLight();
 
     if (!ImGui_ImplSDL2_InitForOpenGL(window.getNativeWindow(), window.getGLContext()) ||
-        !ImGui_ImplOpenGL3_Init("#version 410 core"))
+        !ImGui_ImplOpenGL3_Init("#version 450 core"))
     {
         Log::error("Dear ImGui backend initialization failed");
         ImGui::DestroyContext();

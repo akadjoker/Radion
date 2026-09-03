@@ -423,8 +423,7 @@ void GLDevice::shutdown()
     if (!mInitialized)
         return;
 
-    if (mCaps.timerQuery)
-        glDeleteQueries(TimerQueryCount, mTimerQueries);
+    glDeleteQueries(TimerQueryCount, mTimerQueries);
 
     // Dependency order: a target references textures and a pipeline owns a
     // VAO that references buffer bindings, so both go before the resources
@@ -494,8 +493,7 @@ bool GLDevice::initialize()
     // Renderer::executeReflection().
     mClipDistanceEnabled = false;
 
-    if (mCaps.timerQuery)
-        glGenQueries(TimerQueryCount, mTimerQueries);
+    glGenQueries(TimerQueryCount, mTimerQueries);
 
     mInitialized = true;
     return true;
@@ -543,7 +541,7 @@ BufferHandle GLDevice::createBuffer(const BufferDesc& desc)
     buffer.usage = desc.usage;
     buffer.residency = desc.residency;
 
-    if (desc.debugName && mCaps.debugOutput)
+    if (desc.debugName)
         glObjectLabel(GL_BUFFER, buffer.id, -1, desc.debugName);
 
     return mBuffers.add(buffer);
@@ -860,7 +858,7 @@ bool GLDevice::buildTexture(const TextureDesc& desc, GLTexture& outTexture)
                             static_cast<GLint>(texture.mips - 1));
     }
 
-    if (desc.debugName && mCaps.debugOutput)
+    if (desc.debugName)
         glObjectLabel(GL_TEXTURE, texture.id, -1, desc.debugName);
 
 #ifdef RADION_DEBUG
@@ -1215,7 +1213,7 @@ PipelineHandle GLDevice::createPipeline(const PipelineDesc& desc)
         pipeline.patchVertices = desc.patchVertices;
     }
 
-    if (desc.debugName && mCaps.debugOutput)
+    if (desc.debugName)
         glObjectLabel(GL_PROGRAM, pipeline.program, -1, desc.debugName);
 
     return mPipelines.add(pipeline);
@@ -1333,7 +1331,7 @@ TargetHandle GLDevice::createTarget(const TargetDesc& desc)
         return TargetHandle();
     }
 
-    if (desc.debugName && mCaps.debugOutput)
+    if (desc.debugName)
         glObjectLabel(GL_FRAMEBUFFER, target.fbo, -1, desc.debugName);
 
     return mTargets.add(target);
@@ -2221,8 +2219,6 @@ void GLDevice::beginFrame()
     mStats = GPUStats();
     mStats.gpuMilliseconds = mLastGpuMilliseconds;
     mActiveTimer = -1;
-    if (!mCaps.timerQuery)
-        return;
 
     const u32 slot = mTimerCursor;
     if (mTimerPending[slot])
@@ -2310,14 +2306,13 @@ const GPUCaps& GLDevice::caps() const
 
 void GLDevice::pushMarker(const char* name)
 {
-    if (mCaps.debugOutput && name)
+    if (name)
         glPushDebugGroup(GL_DEBUG_SOURCE_APPLICATION, 0, -1, name);
 }
 
 void GLDevice::popMarker()
 {
-    if (mCaps.debugOutput)
-        glPopDebugGroup();
+    glPopDebugGroup();
 }
 
 // ------------------------------------------------------------------ factory

@@ -18,28 +18,11 @@ struct GPUCaps
     s32 versionMajor = 0;
     s32 versionMinor = 0;
 
-    // Without these the backend cannot run and createOpenGL fails.
-    bool directStateAccess = false;
-    bool computeShader = false;
-    bool storageBuffer = false;
-    bool bufferStorage = false;
-    bool textureStorage = false;
-    bool drawIndirect = false;
-    bool baseInstance = false;
-    bool samplerObjects = false;
-    bool debugOutput = false;
-
-    // Present or not, the engine keeps working; a path is taken or skipped.
+    // Beyond the 4.5 core floor: present or not, the engine keeps working.
     bool indirectParameters = false; // glMultiDrawElementsIndirectCount
-    bool multiDrawIndirect = false;
     bool anisotropicFilter = false;
-    bool textureCompressionBC = false;
     bool bindlessTexture = false;
-    bool clipControl = false;
-    bool seamlessCubemap = false;
     bool shaderDrawParameters = false;
-    bool conservativeDepth = false;
-    bool timerQuery = false;
 
     u32 maxTextureSize = 0;
     u32 maxTextureLayers = 0;
@@ -67,10 +50,8 @@ struct GPUCaps
     u32 maxVaryings = 0;
 };
 
-bool hasGLExtension(const char* name);
-
-// Fills caps and returns false when a required feature is missing, naming the
-// missing one in the log. Needs a current context.
+// Fills caps and returns false when the context is below the 4.5 core floor.
+// Needs a current context.
 bool queryGPUCaps(GPUCaps& caps);
 
 void logGPUCaps(const GPUCaps& caps);

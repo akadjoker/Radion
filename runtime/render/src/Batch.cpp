@@ -32,11 +32,6 @@ static const int FONT_ATLAS_H = 48;  // 6 rows * 8px
 static const float PI = 3.14159265359f;
 static const float DEG2RAD = PI / 180.0f;
 
-// ---------------------------------------------------------------------------
-// Shader sources. Desktop GLSL 330 core; for GLES/WebGL the sources would need
-// a different #version/precision preamble, but this matches the OpenGL 3.3 core
-// context created by the Radion Window.
-// ---------------------------------------------------------------------------
 static const char* VERTEX_SHADER_SOURCE = R"(#version 450 core
 layout(location = 0) in vec3 a_position;
 layout(location = 1) in vec2 a_texcoord;

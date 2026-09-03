@@ -1,5 +1,4 @@
 #version 450 core
-precision highp float;
 
 in vec3 vWorldPos;
 #ifdef MATERIAL_ALPHA_TEST

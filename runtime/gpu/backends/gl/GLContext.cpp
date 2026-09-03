@@ -101,7 +101,7 @@ bool initializeGPUContext(const Platform::Window& window, GPUCaps& caps)
         return false;
     }
 
-    if (window.isDebugContext() && gCaps.debugOutput)
+    if (window.isDebugContext())
     {
         glEnable(GL_DEBUG_OUTPUT);
         glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);

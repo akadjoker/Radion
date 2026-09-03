@@ -44,30 +44,7 @@ f32 getF32(GLenum name)
     return value;
 }
 
-bool require(bool present, const char* name, bool& ok)
-{
-    if (!present)
-    {
-        Log::error("GPU: missing required feature %s", name);
-        ok = false;
-    }
-    return present;
-}
-
 } // namespace
-
-bool hasGLExtension(const char* name)
-{
-    GLint count = 0;
-    glGetIntegerv(GL_NUM_EXTENSIONS, &count);
-    for (GLint i = 0; i < count; ++i)
-    {
-        const GLubyte* ext = glGetStringi(GL_EXTENSIONS, static_cast<GLuint>(i));
-        if (ext && std::strcmp(reinterpret_cast<const char*>(ext), name) == 0)
-            return true;
-    }
-    return false;
-}
 
 bool queryGPUCaps(GPUCaps& caps)
 {
@@ -81,27 +58,11 @@ bool queryGPUCaps(GPUCaps& caps)
     glGetIntegerv(GL_MAJOR_VERSION, &caps.versionMajor);
     glGetIntegerv(GL_MINOR_VERSION, &caps.versionMinor);
 
-    caps.directStateAccess = GLAD_GL_VERSION_4_5 || GLAD_GL_ARB_direct_state_access;
-    caps.computeShader = GLAD_GL_VERSION_4_3 || GLAD_GL_ARB_compute_shader;
-    caps.storageBuffer = GLAD_GL_VERSION_4_3 || GLAD_GL_ARB_shader_storage_buffer_object;
-    caps.bufferStorage = GLAD_GL_VERSION_4_4 || GLAD_GL_ARB_buffer_storage;
-    caps.textureStorage = GLAD_GL_VERSION_4_2 || GLAD_GL_ARB_texture_storage;
-    caps.drawIndirect = GLAD_GL_VERSION_4_0 || GLAD_GL_ARB_draw_indirect;
-    caps.baseInstance = GLAD_GL_VERSION_4_2 || GLAD_GL_ARB_base_instance;
-    caps.samplerObjects = GLAD_GL_VERSION_3_3 || GLAD_GL_ARB_sampler_objects;
-    caps.debugOutput = GLAD_GL_VERSION_4_3 || GLAD_GL_KHR_debug;
-
     caps.indirectParameters = GLAD_GL_VERSION_4_6 || GLAD_GL_ARB_indirect_parameters;
-    caps.multiDrawIndirect = GLAD_GL_VERSION_4_3 || GLAD_GL_ARB_multi_draw_indirect;
     caps.anisotropicFilter = GLAD_GL_VERSION_4_6 || GLAD_GL_ARB_texture_filter_anisotropic ||
                              GLAD_GL_EXT_texture_filter_anisotropic;
-    caps.textureCompressionBC = GLAD_GL_VERSION_4_2 || GLAD_GL_ARB_texture_compression_bptc;
     caps.bindlessTexture = GLAD_GL_ARB_bindless_texture != 0;
-    caps.clipControl = GLAD_GL_VERSION_4_5 || GLAD_GL_ARB_clip_control;
-    caps.seamlessCubemap = GLAD_GL_VERSION_3_2 || GLAD_GL_ARB_seamless_cube_map;
     caps.shaderDrawParameters = GLAD_GL_VERSION_4_6 || GLAD_GL_ARB_shader_draw_parameters;
-    caps.conservativeDepth = GLAD_GL_VERSION_4_2 || GLAD_GL_ARB_conservative_depth;
-    caps.timerQuery = GLAD_GL_VERSION_3_3 || GLAD_GL_ARB_timer_query;
 
     caps.maxTextureSize = getU32(GL_MAX_TEXTURE_SIZE);
     caps.maxTextureLayers = getU32(GL_MAX_ARRAY_TEXTURE_LAYERS);
@@ -121,35 +82,26 @@ bool queryGPUCaps(GPUCaps& caps)
     caps.maxUniformBlockSize = getU32(GL_MAX_UNIFORM_BLOCK_SIZE);
     caps.uniformOffsetAlignment = getU32(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT);
 
-    if (caps.storageBuffer)
+    caps.maxStorageBindings = getU32(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS);
+    caps.maxStorageBlockSize = getU32(GL_MAX_SHADER_STORAGE_BLOCK_SIZE);
+    caps.storageOffsetAlignment = getU32(GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT);
+
+    for (u32 i = 0; i < 3; ++i)
     {
-        caps.maxStorageBindings = getU32(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS);
-        caps.maxStorageBlockSize = getU32(GL_MAX_SHADER_STORAGE_BLOCK_SIZE);
-        caps.storageOffsetAlignment = getU32(GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT);
+        caps.maxComputeGroupCount[i] = getIndexedU32(GL_MAX_COMPUTE_WORK_GROUP_COUNT, i);
+        caps.maxComputeGroupSize[i] = getIndexedU32(GL_MAX_COMPUTE_WORK_GROUP_SIZE, i);
+    }
+    caps.maxComputeInvocations = getU32(GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS);
+    caps.maxComputeSharedMemory = getU32(GL_MAX_COMPUTE_SHARED_MEMORY_SIZE);
+
+    if (caps.versionMajor < 4 || (caps.versionMajor == 4 && caps.versionMinor < 5))
+    {
+        Log::error("GPU: OpenGL 4.5 required, driver reports %d.%d", caps.versionMajor,
+                   caps.versionMinor);
+        return false;
     }
 
-    if (caps.computeShader)
-    {
-        for (u32 i = 0; i < 3; ++i)
-        {
-            caps.maxComputeGroupCount[i] = getIndexedU32(GL_MAX_COMPUTE_WORK_GROUP_COUNT, i);
-            caps.maxComputeGroupSize[i] = getIndexedU32(GL_MAX_COMPUTE_WORK_GROUP_SIZE, i);
-        }
-        caps.maxComputeInvocations = getU32(GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS);
-        caps.maxComputeSharedMemory = getU32(GL_MAX_COMPUTE_SHARED_MEMORY_SIZE);
-    }
-
-    bool ok = true;
-    require(caps.directStateAccess, "direct state access (GL 4.5 / ARB_direct_state_access)", ok);
-    require(caps.computeShader, "compute shaders (GL 4.3)", ok);
-    require(caps.storageBuffer, "shader storage buffers (GL 4.3)", ok);
-    require(caps.bufferStorage, "immutable buffer storage (GL 4.4)", ok);
-    require(caps.textureStorage, "immutable texture storage (GL 4.2)", ok);
-    require(caps.drawIndirect, "indirect draw (GL 4.0)", ok);
-    require(caps.baseInstance, "base instance (GL 4.2)", ok);
-    require(caps.samplerObjects, "sampler objects (GL 3.3)", ok);
-
-    return ok;
+    return true;
 }
 
 void logGPUCaps(const GPUCaps& caps)
@@ -157,12 +109,9 @@ void logGPUCaps(const GPUCaps& caps)
     Log::info("GPU: %s | %s", caps.vendor, caps.renderer);
     Log::info("GPU: OpenGL %s, GLSL %s", caps.version, caps.glsl);
 
-    Log::info("GPU: optional -- indirectCount:%d multiDrawIndirect:%d aniso:%.0fx bc:%d "
-              "bindless:%d clipControl:%d drawParams:%d",
-              caps.indirectParameters ? 1 : 0, caps.multiDrawIndirect ? 1 : 0,
-              static_cast<double>(caps.maxAnisotropy), caps.textureCompressionBC ? 1 : 0,
-              caps.bindlessTexture ? 1 : 0, caps.clipControl ? 1 : 0,
-              caps.shaderDrawParameters ? 1 : 0);
+    Log::info("GPU: optional -- indirectCount:%d aniso:%.0fx bindless:%d drawParams:%d",
+              caps.indirectParameters ? 1 : 0, static_cast<double>(caps.maxAnisotropy),
+              caps.bindlessTexture ? 1 : 0, caps.shaderDrawParameters ? 1 : 0);
 
     Log::info("GPU: texture %u, layers %u, units %u, attachments %u, samples %u",
               caps.maxTextureSize, caps.maxTextureLayers, caps.maxTextureUnits,

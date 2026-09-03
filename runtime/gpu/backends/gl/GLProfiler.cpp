@@ -125,7 +125,7 @@ void GPUProfiler::beginFrame()
     if (!mChecked)
     {
         mChecked = true;
-        mAvailable = isGPUContextAlive() && gpuCaps().timerQuery;
+        mAvailable = isGPUContextAlive();
     }
     if (!mAvailable)
         return;

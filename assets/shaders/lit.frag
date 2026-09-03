@@ -1,6 +1,4 @@
 #version 450 core
-precision highp float;
-precision highp sampler2DShadow;
 
 #define MAX_CASCADES 4
 
