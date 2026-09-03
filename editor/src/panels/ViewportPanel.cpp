@@ -38,6 +38,17 @@
 namespace Radion
 {
 
+namespace
+{
+
+glm::vec3 orbitForward(f32 yaw, f32 pitch)
+{
+    return glm::vec3(glm::sin(yaw) * glm::cos(pitch), glm::sin(pitch),
+                     -glm::cos(yaw) * glm::cos(pitch));
+}
+
+} // namespace
+
 ViewportPanel::ViewportPanel(EditorApplication& app) : EditorPanel("Viewport", app)
 {
     // Picks up wherever the free-fly camera was left last session, instead
@@ -110,16 +121,26 @@ void ViewportPanel::updateNavigation()
 
     if (mOrbiting || mLooking)
     {
+        // Looking turns the head, orbiting swings around the target. Both
+        // change the same angles, so look keeps the eye where it is by
+        // moving the target around it: the position below is always derived
+        // from the target, and without this the view arcs away instead of
+        // turning in place - the further the target, the wider the arc.
+        const glm::vec3 eye = mPerspective
+                                  ? mOrbitTarget - orbitForward(mOrbitYaw, mOrbitPitch) *
+                                                       mOrbitDistance
+                                  : mOrbitTarget;
         mOrbitYaw -= io.MouseDelta.x * 0.005f;
         mOrbitPitch -= io.MouseDelta.y * 0.005f;
         mOrbitPitch = glm::clamp(mOrbitPitch, -1.5f, 1.5f);
+        if (mLooking && mPerspective)
+            mOrbitTarget = eye + orbitForward(mOrbitYaw, mOrbitPitch) * mOrbitDistance;
     }
     // Pan runs along the camera's own axes, not the world's. A hardcoded
     // world up reads as a zoom the moment the view looks straight down:
     // moving the target along world Y is then moving it toward the camera.
     const glm::vec3 navRight(glm::cos(mOrbitYaw), 0.0f, glm::sin(mOrbitYaw));
-    const glm::vec3 navForward(glm::sin(mOrbitYaw) * glm::cos(mOrbitPitch), glm::sin(mOrbitPitch),
-                               -glm::cos(mOrbitYaw) * glm::cos(mOrbitPitch));
+    const glm::vec3 navForward = orbitForward(mOrbitYaw, mOrbitPitch);
     const glm::vec3 navUp = glm::normalize(glm::cross(navRight, navForward));
     if (mPanning)
     {
@@ -153,8 +174,7 @@ void ViewportPanel::updateNavigation()
         }
     }
 
-    const glm::vec3 forward(glm::sin(mOrbitYaw) * glm::cos(mOrbitPitch), glm::sin(mOrbitPitch),
-                            -glm::cos(mOrbitYaw) * glm::cos(mOrbitPitch));
+    const glm::vec3 forward = orbitForward(mOrbitYaw, mOrbitPitch);
     const glm::vec3 right(glm::cos(mOrbitYaw), 0.0f, glm::sin(mOrbitYaw));
     if (mLooking)
     {
