@@ -5,10 +5,16 @@
 namespace Radion
 {
 
+u32 directionalShadowCascadeCount(u32 requestedCount)
+{
+    const u32 count = glm::clamp(requestedCount, 1u, MaxShadowCascades);
+    return count == 3u ? 2u : count;
+}
+
 DirectionalShadowRegion directionalShadowRegion(u32 atlasSize, u32 cascadeCount, u32 cascade)
 {
     const u32 size = glm::max(atlasSize, 1u);
-    const u32 count = glm::clamp(cascadeCount, 1u, MaxShadowCascades);
+    const u32 count = directionalShadowCascadeCount(cascadeCount);
     cascade = glm::min(cascade, count - 1u);
 
     if (count == 1)
@@ -299,8 +305,7 @@ bool CascadeShadowCalculator::update(const ShadowCamera& camera, const glm::vec3
     // 2177). Three splits is not one of them: the atlas would leave a
     // quadrant undrawn, and distances[splits] = max_distance would overwrite
     // the third offset, silently dropping it. A requested 3 becomes 2.
-    const u32 requested = glm::clamp(settings.count, 1u, MaxShadowCascades);
-    output.count = requested == 3u ? 2u : requested;
+    output.count = directionalShadowCascadeCount(settings.count);
     const u32 splits = output.count;
     const glm::vec3 direction = glm::dot(lightDirection, lightDirection) > 0.000000000001f
                                     ? glm::normalize(lightDirection)

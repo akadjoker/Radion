@@ -134,6 +134,27 @@ bool isNativeMeshAsset(const std::string& extension)
     return extension == "rmesh" || extension == "rstm";
 }
 
+// Conversion produces the native sidecar spelling.  A legacy .mat with the
+// same stem would otherwise sit beside it and make the asset's authoritative
+// material ambiguous.  This runs only after the .material save committed, so
+// a failed write can never discard the source sidecar.
+bool removeLegacyMaterialSidecar(const std::string& materialOutput)
+{
+    std::filesystem::path legacy(materialOutput);
+    legacy.replace_extension(".mat");
+    FileSystem& files = FileSystem::getSingleton();
+    if (!files.exists(legacy.string()))
+        return true;
+    if (!files.removeFile(legacy.string()))
+    {
+        Log::error("AssetsPanel: wrote '%s' but could not remove legacy sidecar '%s'",
+                   materialOutput.c_str(), legacy.string().c_str());
+        return false;
+    }
+    Log::info("AssetsPanel: removed legacy material sidecar '%s'", legacy.string().c_str());
+    return true;
+}
+
 // A saved GameObject subtree (Prefab::saveToFile()'s own format) - reading
 // one is a plain SceneSerializer::subtreeFromJson(), not an importer.
 bool isPrefabAsset(const std::string& extension)
@@ -886,6 +907,12 @@ void AssetsPanel::drawImportPopup()
                         app().toasts().warning("Could not write " +
                                                FileSystem::fileName(materialOutput));
                     }
+                    else if (!meshData.materials.empty() &&
+                             !removeLegacyMaterialSidecar(materialOutput))
+                    {
+                        app().toasts().warning("Converted material was saved, but the legacy .mat "
+                                               "sidecar could not be removed");
+                    }
                     mEntriesDirty = true;
                     Log::info("AssetsPanel: written as '%s'", meshOutput.c_str());
                     app().toasts().success("Imported as " + FileSystem::fileName(meshOutput));
@@ -1439,6 +1466,9 @@ void AssetsPanel::onImGui()
                 app().toasts().error("Could not write " + FileSystem::fileName(materialOutput));
                 return;
             }
+            if (!meshData.materials.empty() && !removeLegacyMaterialSidecar(materialOutput))
+                app().toasts().warning("Converted material was saved, but the legacy .mat sidecar "
+                                       "could not be removed");
 
             mEntriesDirty = true;
             Log::info("AssetsPanel: converted '%s' to '%s'%s", relPath.c_str(), meshOutput.c_str(),

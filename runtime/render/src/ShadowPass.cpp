@@ -26,7 +26,7 @@ bool ShadowPass::createResources()
     destroyResources();
     GPU& gpu = GPU::getSingleton();
     const u32 cascadeResolution = glm::max(mCalculator.settings.resolution, 1u);
-    const u32 cascadeCount = glm::clamp(mCalculator.settings.count, 1u, MaxShadowCascades);
+    const u32 cascadeCount = directionalShadowCascadeCount(mCalculator.settings.count);
     // PSSM4 is four equal quadrants. Keeping the public resolution as the
     // resolution of one split preserves the old array quality: 2048 in the
     // editor becomes the same 4096 atlas layout described in the Godot code.
@@ -139,7 +139,6 @@ void ShadowPass::execute(ShadowCasterSource& casters, FrameContext& frame, Depth
         GPU::getSingleton().updateBuffer(mBlock, 0, sizeof(block), &block);
         return;
     }
-
     const RenderLight* sun = frame.list ? frame.list->sun() : nullptr;
     const bool sunFound = sun != nullptr;
     if (sun && (sun->flags & RenderLightCastShadow) == 0)
@@ -156,7 +155,7 @@ void ShadowPass::execute(ShadowCasterSource& casters, FrameContext& frame, Depth
     // it to a raw 0 setting never agrees and recreated the cascades every
     // single frame.
     const u32 cascadeResolution = glm::max(mCalculator.settings.resolution, 1u);
-    const u32 cascadeCount = glm::clamp(mCalculator.settings.count, 1u, MaxShadowCascades);
+    const u32 cascadeCount = directionalShadowCascadeCount(mCalculator.settings.count);
     const u32 wantedResolution = cascadeCount >= 3 ? cascadeResolution * 2u : cascadeResolution;
     if (mResolution != wantedResolution && !createResources())
     {

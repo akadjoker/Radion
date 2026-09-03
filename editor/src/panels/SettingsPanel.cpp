@@ -338,7 +338,8 @@ void SettingsPanel::onImGui()
                     // calculator turns back into 2 without saying so.
                     static const u32 kSplitCounts[3] = {1, 2, 4};
                     const char* splitNames[] = {"Orthogonal (1)", "2 Splits", "4 Splits"};
-                    int splitIndex = shadows->count >= 4 ? 2 : (shadows->count <= 1 ? 0 : 1);
+                    const u32 cascadeCount = directionalShadowCascadeCount(shadows->count);
+                    int splitIndex = cascadeCount >= 4 ? 2 : (cascadeCount <= 1 ? 0 : 1);
                     if (ImGui::Combo("Shadow mode", &splitIndex, splitNames, 3))
                         shadows->count = kSplitCounts[splitIndex];
 
@@ -361,7 +362,7 @@ void SettingsPanel::onImGui()
                     // these hard to set.
                     static const char* kSplitLabels[3] = {"Split 1", "Split 2", "Split 3"};
                     const u32 usedSplits =
-                        shadows->count >= 4 ? 3u : (shadows->count <= 1 ? 0u : 1u);
+                        cascadeCount >= 4 ? 3u : (cascadeCount <= 1 ? 0u : 1u);
                     for (u32 i = 0; i < usedSplits; ++i)
                     {
                         ImGui::SliderFloat(kSplitLabels[i], &shadows->splitOffset[i], 0.0f, 1.0f,
@@ -390,7 +391,7 @@ void SettingsPanel::onImGui()
                     // Hidden with a single split, for the same reason and in the
                     // same place as split 1 (light_3d.cpp:561-564): there is no
                     // second cascade to blend into.
-                    if (shadows->count > 1)
+                    if (cascadeCount > 1)
                         ImGui::Checkbox("Blend cascades", &shadows->blend);
 
                     if (ImGui::Button("Fit to Scene"))
@@ -403,7 +404,7 @@ void SettingsPanel::onImGui()
 
                     ImGui::Separator();
                     ImGui::TextDisabled("Cascade coverage");
-                    for (u32 cascade = 0; cascade < shadows->count; ++cascade)
+                    for (u32 cascade = 0; cascade < cascadeCount; ++cascade)
                     {
                         const f32 extent = engine.cascadeHalfExtent(cascade) * 2.0f;
                         const f32 texelsPerUnit =

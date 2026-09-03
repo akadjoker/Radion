@@ -242,7 +242,8 @@ void Renderer::debugDrawShadows(bool showCascades, bool showAtlas, u32 windowWid
     if (!mShadowDebugView)
         return;
     if (showCascades && mShadows)
-        mShadowDebugView->drawCascades(mShadows->texture(), mShadows->cascadeSettings().count,
+        mShadowDebugView->drawCascades(mShadows->texture(),
+                                       directionalShadowCascadeCount(mShadows->cascadeSettings().count),
                                        windowWidth, windowHeight);
     if (showAtlas)
         mShadowDebugView->drawAtlas(mLighting.atlasTexture(), windowWidth, windowHeight);

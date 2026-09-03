@@ -124,6 +124,7 @@ void ShadowDebugView::blit(TextureHandle texture, bool isArray, u32 layer, Targe
 void ShadowDebugView::drawCascades(TextureHandle cascades, u32 count, u32 windowWidth,
                                    u32 windowHeight)
 {
+    count = directionalShadowCascadeCount(count);
     constexpr f32 size = 170.0f;
     constexpr f32 gap = 6.0f;
     const f32 baseY = static_cast<f32>(windowHeight) - size - 8.0f;

@@ -124,7 +124,7 @@ void DebugPanel::drawSurfaceProbeReadout()
         ImGui::TextDisabled("  material: (none resolved)");
 
     CascadeShadowSettings* shadows = app().engine().cascadeSettings();
-    const u32 count = shadows ? glm::clamp(shadows->count, 1u, MaxShadowCascades) : 0;
+    const u32 count = shadows ? directionalShadowCascadeCount(shadows->count) : 0;
     if (count > 0)
     {
         u32 cascade = count - 1;
@@ -482,8 +482,7 @@ void DebugPanel::drawCascadePreviews()
     }
 
     CascadeShadowSettings* shadows = engine.cascadeSettings();
-    const u32 count =
-        glm::clamp(shadows ? shadows->count : 1u, 1u, static_cast<u32>(MaxShadowCascades));
+    const u32 count = directionalShadowCascadeCount(shadows ? shadows->count : 1u);
 
     const ImVec2 available = ImGui::GetContentRegionAvail();
     const f32 spacing = ImGui::GetStyle().ItemSpacing.x;

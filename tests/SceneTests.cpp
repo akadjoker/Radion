@@ -2082,6 +2082,12 @@ void testLights()
 
 void testShadowLayout()
 {
+    CHECK(directionalShadowCascadeCount(0) == 1);
+    CHECK(directionalShadowCascadeCount(1) == 1);
+    CHECK(directionalShadowCascadeCount(2) == 2);
+    CHECK(directionalShadowCascadeCount(3) == 2);
+    CHECK(directionalShadowCascadeCount(4) == 4);
+
     const DirectionalShadowRegion single = directionalShadowRegion(4096, 1, 0);
     CHECK(single.x == 0 && single.y == 0 && single.width == 4096 && single.height == 4096);
     const DirectionalShadowRegion split2 = directionalShadowRegion(4096, 2, 1);
@@ -2089,6 +2095,9 @@ void testShadowLayout()
     const DirectionalShadowRegion split4 = directionalShadowRegion(4096, 4, 3);
     CHECK(split4.x == 2048 && split4.y == 2048 && split4.width == 2048 &&
           split4.height == 2048);
+    const DirectionalShadowRegion legacySplit3 = directionalShadowRegion(4096, 3, 1);
+    CHECK(legacySplit3.x == 0 && legacySplit3.y == 2048 && legacySplit3.width == 4096 &&
+          legacySplit3.height == 2048);
 
     CascadeShadowCalculator cascades;
     CHECK(cascades.settings.count == 4);
@@ -2106,6 +2115,12 @@ void testShadowLayout()
     CHECK(data.halfExtents[1] > data.halfExtents[0]);
     for (u32 cascade = 0; cascade < data.count; ++cascade)
         CHECK(!data.casterPlanes[cascade].empty());
+
+    cascades.settings.count = 3;
+    CascadeShadowData legacyData;
+    CHECK(cascades.update(camera, glm::vec3(-0.4f, -1.0f, -0.2f), legacyData));
+    CHECK(legacyData.count == 2);
+    cascades.settings.count = 4;
     for (u32 cascade = 0; cascade < MaxShadowCascades; ++cascade)
         for (u32 column = 0; column < 4; ++column)
             for (u32 row = 0; row < 4; ++row)

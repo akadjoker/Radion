@@ -10,6 +10,11 @@ namespace Radion
 
 static constexpr u32 MaxShadowCascades = 4;
 
+// The directional atlas has layouts only for one, two, or four cascades.
+// Keep accepting a legacy value of three, but render it as two everywhere so
+// resource allocation, culling, sampling, and debug views stay in agreement.
+u32 directionalShadowCascadeCount(u32 requestedCount);
+
 struct DirectionalShadowRegion
 {
     u32 x = 0;
