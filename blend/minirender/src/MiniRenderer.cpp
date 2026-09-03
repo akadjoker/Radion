@@ -36,6 +36,15 @@ enum MiniUniform : GLint
     UniformBonePalette = 32
 };
 
+void createPixelTexture(GLuint& texture, const u8 rgba[4])
+{
+    glCreateTextures(GL_TEXTURE_2D, 1, &texture);
+    glTextureStorage2D(texture, 1, GL_RGBA8, 1, 1);
+    glTextureSubImage2D(texture, 0, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    glTextureParameteri(texture, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTextureParameteri(texture, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+}
+
 const char* kMiniVertexShader = R"glsl(
 #version 450 core
 
@@ -311,10 +320,10 @@ bool MiniRenderer::initialize()
     if (!createDefaultTextures())
         return false;
 
-    glGenVertexArrays(1, &mVAO);
-    glGenBuffers(1, &mVBO);
-    glGenBuffers(1, &mSelectionVBO);
-    glGenBuffers(1, &mEBO);
+    glCreateVertexArrays(1, &mVAO);
+    glCreateBuffers(1, &mVBO);
+    glCreateBuffers(1, &mSelectionVBO);
+    glCreateBuffers(1, &mEBO);
 
     return true;
 }
@@ -375,20 +384,11 @@ void MiniRenderer::destroyBuffers()
 bool MiniRenderer::createDefaultTextures()
 {
     const u8 white[4] = {255, 255, 255, 255};
-    glGenTextures(1, &mWhiteTexture);
-    glBindTexture(GL_TEXTURE_2D, mWhiteTexture);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, white);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    createPixelTexture(mWhiteTexture, white);
 
     const u8 flatNormal[4] = {128, 128, 255, 255};
-    glGenTextures(1, &mFlatNormalTexture);
-    glBindTexture(GL_TEXTURE_2D, mFlatNormalTexture);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, flatNormal);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    createPixelTexture(mFlatNormalTexture, flatNormal);
 
-    glBindTexture(GL_TEXTURE_2D, 0);
     return mWhiteTexture != 0 && mFlatNormalTexture != 0;
 }
 
