@@ -66,6 +66,10 @@ private:
     };
 
     u32 findOrCreate(const char* name);
+    // Drops rows that have measured nothing for a whole history window, so a
+    // pass that stopped running gives its slot back. Only safe between
+    // frames: mStack holds sample indices while a frame is open.
+    void retireIdleSamples();
 
     ProfileSample mSamples[MaxSamples];
     ActiveScope mStack[MaxDepth];

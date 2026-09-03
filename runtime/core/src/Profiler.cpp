@@ -19,6 +19,11 @@ void Profiler::beginFrame()
 {
     if (mFrequency == 1)
         mFrequency = SDL_GetPerformanceFrequency();
+    // Claimed here rather than at endFrame(), where it is written: the total
+    // is the one row that must never be the one the table has no space left
+    // for, and a scope that appears once is kept forever.
+    if (mSampleCount == 0)
+        findOrCreate("Frame");
     for (u32 i = 0; i < mSampleCount; ++i)
         mSamples[i].milliseconds = 0.0f;
     mDepth = 0;
@@ -63,6 +68,31 @@ void Profiler::endFrame()
         }
         sample.average = sample.historyCount ? total / sample.historyCount : 0.0f;
     }
+
+    retireIdleSamples();
+}
+
+// A pass whose work went away - the grass in a scene that has none, a
+// technique switched off - otherwise keeps its row at 0.000 for the rest of
+// the session and its slot in a fixed table, until the ones that still
+// measure something have nowhere left to go. Index 0 is the frame total and
+// is never retired.
+void Profiler::retireIdleSamples()
+{
+    u32 write = 1;
+    for (u32 read = 1; read < mSampleCount; ++read)
+    {
+        ProfileSample& sample = mSamples[read];
+        const bool idle = sample.historyCount >= ProfileSample::HistorySize &&
+                          sample.maximum <= 0.0f;
+        if (idle)
+            continue;
+        if (write != read)
+            mSamples[write] = std::move(mSamples[read]);
+        ++write;
+    }
+    mSampleCount = write;
+    mOverflowWarned = mOverflowWarned && mSampleCount >= MaxSamples;
 }
 
 u32 Profiler::findOrCreate(const char* name)
