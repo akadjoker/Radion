@@ -496,8 +496,29 @@ float SamplePcfShadow(float pixelSize, vec3 coord)
         return texture(uShadowMap, coord);
 
     mat2 rot = DiskRotation();
-    float avg = 0.0;
-    for (int i = 0; i < MAX_SHADOW_KERNEL; ++i)
+    // The first four taps of the Vogel disk already straddle its full radius,
+    // so agreeing on 0 or 1 means the whole disk lands on one side of the
+    // edge and the remaining taps cannot change the average. Only pixels on a
+    // penumbra pay for the rest, which is most of the kernel on most of the
+    // screen.
+    int probe = min(4, uSoftSamples);
+    float sum = 0.0;
+    for (int i = 0; i < 4; ++i)
+    {
+        if (i >= probe) break;
+        sum += texture(uShadowMap,
+                       vec3(coord.xy + pixelSize * (rot * uShadowSoftKernel[i].xy), coord.z));
+    }
+    if (uSoftSamples > probe)
+    {
+        if (sum <= 0.0)
+            return 0.0;
+        if (sum >= float(probe))
+            return 1.0;
+    }
+
+    float avg = sum;
+    for (int i = 4; i < MAX_SHADOW_KERNEL; ++i)
     {
         if (i >= uSoftSamples) break;
         avg += texture(uShadowMap,
@@ -550,6 +571,29 @@ vec3 ApplyShadowBias(vec3 baseNormalBias, int idx)
     return v + normalBias;
 }
 
+// The cascade whose own box holds the point, tested before the atlas rect is
+// applied: uShadowMatrix folds rectMatrix * biasMatrix into the projection, so
+// the rect's scale on the diagonal and its offset on the last row map the
+// split's [0,1] square onto its region. Dividing back out leaves the square
+// itself, which is what decides containment. Depth splits alone put a point in
+// a farther cascade than the one that actually covers it once the texel snap
+// has expanded the near one.
+bool CascadeContains(vec3 baseNormalBias, int idx)
+{
+    vec3 v = ApplyShadowBias(baseNormalBias, idx);
+    vec4 c = uShadowMatrix[idx] * vec4(v, 1.0);
+    if (c.w <= 0.0)
+        return false;
+    vec3 coord = c.xyz / c.w;
+    vec2 scale = vec2(uShadowMatrix[idx][0][0], uShadowMatrix[idx][1][1]);
+    vec2 offset = vec2(uShadowMatrix[idx][3][0], uShadowMatrix[idx][3][1]);
+    if (scale.x <= 0.0 || scale.y <= 0.0)
+        return false;
+    vec2 split = (coord.xy - offset) / scale;
+    return all(greaterThanEqual(split, vec2(0.0))) &&
+           all(lessThanEqual(split, vec2(1.0))) && coord.z >= 0.0 && coord.z <= 1.0;
+}
+
 float ShadowForSplit(vec3 baseNormalBias, int idx, float blurFactor)
 {
     vec3 v = ApplyShadowBias(baseNormalBias, idx);
@@ -580,12 +624,25 @@ float ShadowFactor(out int outLayer)
     vec3 geoNormal = normalize(vNormal);
     vec3 baseNormalBias = geoNormal * (1.0 - max(0.0, dot(SunAxis(), -geoNormal)));
 
-    int idx;
-    if (depthZ < uCascadeSplit.x)      idx = 0;
-    else if (depthZ < uCascadeSplit.y) idx = 1;
-    else if (depthZ < uCascadeSplit.z) idx = 2;
-    else                               idx = 3;
-    idx = min(idx, uCascadeCount - 1);
+    int idx = -1;
+    for (int c = 0; c < MAX_CASCADES; ++c)
+    {
+        if (c >= uCascadeCount)
+            break;
+        if (CascadeContains(baseNormalBias, c))
+        {
+            idx = c;
+            break;
+        }
+    }
+    if (idx < 0)
+    {
+        if (depthZ < uCascadeSplit.x)      idx = 0;
+        else if (depthZ < uCascadeSplit.y) idx = 1;
+        else if (depthZ < uCascadeSplit.z) idx = 2;
+        else                               idx = 3;
+        idx = min(idx, uCascadeCount - 1);
+    }
     outLayer = idx;
     float blurFactor =
         idx == 0 ? 1.0 : uCascadeSplit.x / max(uCascadeSplit[idx], 0.000001);
@@ -828,13 +885,18 @@ float RectSolidAngle(vec3 P, vec3 p0, vec3 p1, vec3 p2, vec3 p3, out float facin
     return clamp(g0 + g1 + g2 + g3 - 2.0 * 3.14159265, 0.0, 6.2831853);
 }
 
+#ifdef HAS_DECALS
 layout(binding = 9)  uniform sampler2DArray uDecalAlbedo;
 layout(binding = 10) uniform sampler2DArray uDecalNormal;
 layout(binding = 11) uniform sampler2DArray uDecalSurface;
+#endif
 
 void ApplyDecals(vec3 P, inout vec3 N, inout vec3 albedo,
                  inout float roughness, inout float metallic)
 {
+#ifndef HAS_DECALS
+    return;
+#else
     if (uDecalsOn == 0) return;
 
     vec3 P_dx = dFdx(P);
@@ -921,6 +983,7 @@ void ApplyDecals(vec3 P, inout vec3 N, inout vec3 albedo,
 
     if (accBumpA > 0.0)
         N = normalize(N + accBump);
+#endif
 }
 
 vec3 EvaluateEntityLights(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness, float metallic)
