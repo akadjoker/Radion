@@ -35,3 +35,67 @@ Eventos de animação
 Não há callback num tempo do clip. Passo, tiro e impacto têm de ser cronometrados à mão no script.
 
 godot:SoftBody3D
+
+
+Desperdicio por frame (auditoria, sponza: GPU 14.74 -> 7.12 ms ja feito)
+
+RenderList::sort() ordena Transparent e Refraction nas listas de sombra,
+que so desenham Opaque e AlphaTest (DepthPass::executeShadow). A chave de
+profundidade usa setCamera(vp, vec3(0)) - distancia a origem do mundo, nao
+a luz, logo e ruido. Corre por cascata (4x), por tile de spot, 6x por point
+light, mais reflexao/refraccao/probe.
+
+DepthPass::collectInstances reconstroi e reenvia o buffer de instancias
+inteiro por categoria e por passagem: 8 uploads completos por frame so para
+a direccional de 4 cascatas, 12 por point light com sombra. Os modelos ja
+estao na RenderList e nao mudam entre cascatas.
+
+Lighting::prepare envia mEntityBuffer e mMatrixBuffer (96 KB de matrizes)
+todos os frames sem dirty flag, mesmo com um rig de luzes estatico. O
+GrassRender ja faz isto bem, guardado por revisao.
+
+Decals nao tem dirty flag: submitDecals reconstroi um RenderLight e chama
+makeProjection por decal por frame. Conteudo autorado, nunca muda.
+
+ForwardPass::bindFrameState corre 2-3x por frame (opaque, transparent,
+mais reflexao/refraccao/probe) e reconstroi um SamplerDesc constante que
+AssetManager::getSampler procura por varrimento linear.
+
+bindUniform/bindStorage escrevem mBoundUniforms/mBoundStorages mas nunca os
+leem para saltar o glBindBufferRange redundante. O bindTexture ao lado ja
+faz essa comparacao.
+
+PostProcess::resolveToTexture limpa o alvo e a seguir desenha um triangulo
+fullscreen sem blend nem depth, que escreve todos os pixels do viewport.
+
+VolumetricPass limpa mAccumA mesmo quando runSun escreve a imagem inteira
+por compute a seguir. So faz falta no caminho sem sol.
+
+LensFlarePass chama textureInfo dentro do loop dos 7 elementos para ler
+tamanhos que sao constantes desde o load.
+
+
+Outros
+
+exterior.rmesh (bistro) esta desindexado: 8496360 verts para 2832120 tris,
+exactamente 3.00 por triangulo, 441 MB contra 219 MB das versoes antigas.
+O FbxImporter copia um vertice por canto de face sem soldar; o ObjImporter
+ja deduplica com VertexKey. Weld/Optimize All no Mesh Tools resolve o
+ficheiro, soldar no importador resolve a causa.
+
+ImGui custa 14.8 ms de CPU no editor, com o frame a 16.7 ms. A medicao ja
+esta separada: "Builtin panels" marca 0.000, logo o custo esta na submissao
+da UI do editor, nao nos paineis do engine.
+
+lit.frag tem 1406 linhas e 18 samplers, e as suas variantes correm a 3 waves
+de ocupacao contra 10 do resto (ACO_DEBUG=perfinfo). Pressao de registos.
+
+Compatibilidade de material com o Kinetix3d: mesmo formato de texto, chaves
+diferentes (albedo/orm/metallic/roughness/normal_scale directas contra o
+nosso bloco textures + surface/custom0). Leitor de compatibilidade no
+MaterialParser, sem mexer no que escrevemos. 11 slots dele para 8 nossos,
+DetailNormal/DetailMask/Refraction sem destino.
+
+Cascatas numa passagem so com gl_Layer via ARB_shader_viewport_layer_array
+(a Radeon suporta), em vez de 4 passagens sobre a mesma geometria.
+Sombras rasterizam 16 Mpixels por frame (4x2048) contra 0.52 do ecra.
