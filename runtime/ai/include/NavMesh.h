@@ -18,6 +18,8 @@
 namespace Radion::AI
 {
 
+class Crowd;
+
 // Voxelisation and agent metrics the surface is built for. An agent taller
 // or wider than these will not fit through everything the mesh claims is
 // walkable, so they describe the agent the mesh is FOR, not any agent.
@@ -104,6 +106,12 @@ public:
     bool load(const std::string& filename);
 
 private:
+    // Crowd has to hand the same dtNavMesh to dtCrowd::init(). It is a friend
+    // rather than a public accessor so the raw pointer stays reachable only
+    // from the one class that needs it, and this header still names no Recast
+    // type.
+    friend class Crowd;
+
     // dtNavMesh/dtNavMeshQuery, kept out of this header so Recast's own
     // includes stay inside NavMesh.cpp.
     void* mNavMesh = nullptr;
