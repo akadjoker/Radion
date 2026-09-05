@@ -84,6 +84,22 @@ public:
         return mAnimationPoseTarget;
     }
 
+    // Which of the selected object's Radion::Ragdoll parts the viewport gizmo
+    // and the Inspector's detail section currently point at - set by either
+    // side (a viewport click through raycastRagdollPart(), or expanding a
+    // part's row in the Inspector), read by the other. `part` is a raw
+    // Physics::RagdollPart index rather than the enum itself: this header is
+    // included everywhere and has no reason to pull in character/Ragdoll.h
+    // for one field. -1 is nothing selected.
+    struct RagdollPartTarget
+    {
+        s32 part = -1;
+    };
+    RagdollPartTarget& ragdollPartTarget()
+    {
+        return mRagdollPartTarget;
+    }
+
     // The submesh the Viewport or the Inspector's own submesh list last
     // pointed at - the single thing that ties the two together in both
     // directions: a Viewport click opens/scrolls to that submesh's entry in
@@ -497,6 +513,7 @@ private:
     // logSink() is a plain function pointer with no `this` to route through.
     static EditorApplication* sInstance;
     AnimationPoseTarget mAnimationPoseTarget;
+    RagdollPartTarget mRagdollPartTarget;
     PickedSubmesh mPickedSubmesh;
     SubmeshSelection mSubmeshSelection;
     PickedSurface mPickedSurface;

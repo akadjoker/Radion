@@ -5,6 +5,11 @@
 
 #include <glm/glm.hpp>
 
+namespace Radion
+{
+class GameObject;
+}
+
 namespace Radion::Physics
 {
 
@@ -39,6 +44,11 @@ struct WorldRayHit
     glm::vec3 point{0.0f};
     glm::vec3 normal{0.0f, 1.0f, 0.0f};
     f32 distance = 0.0f;
+    // Which object was actually hit - filled from body->owner() for a
+    // rigid-body hit, and directly (there being no body) for a mesh
+    // Collider hit, since a mesh collider has no RigidBody at all. Left
+    // null for a hit against a body with no owner (a loose test body).
+    Radion::GameObject* gameObject = nullptr;
 };
 
 using ContactEventCallback = void (*)(const ContactEventInfo& info, void* userData);

@@ -10,33 +10,44 @@
 #include "BehaviorFactory.h"
 #include "Billboard.h"
 #include "BoneAttachment.h"
+#include "BoxCollider.h"
 #include "Camera.h"
 #include "CameraControllers.h"
+#include "CapsuleCollider.h"
 #include "Collider.h"
 #include "CollisionWorld.h"
 #include "DebugDraw3D.h"
 #include "EditorApplication.h"
 #include "FileSystem.h"
+#include "FractureComponent.h"
 #include "GameObject.h"
 #include "Light.h"
 #include "Landscape.h"
 #include "Log.h"
+#include "MaterialEditor.h"
+#include "MeshCollider.h"
 #include "MeshRenderer.h"
+#include "MorphRenderer.h"
 #include "NavMeshBehavior.h"
 #include "Ocean.h"
 #include "PathfindBehavior.h"
 #include "ParticleEffect.h"
 #include "ParticleEmitter.h"
+#include "PlaneCollider.h"
 #include "ReflectionProbe.h"
 #include "Road.h"
 #include "Scene.h"
+#include "SphereCollider.h"
 #include "Skeleton.h"
 #include "NavMeshSurface.h"
 #include "ObstacleComponent.h"
 #include "Octree.h"
 #include "dynamics/JointMatch.h"
 #include "dynamics/RigidBody.h"
+#include "RagdollComponent.h"
 #include "SelfDestroy.h"
+#include "SoftBodyComponent.h"
+#include "TagAttachment.h"
 #include "Waypoints.h"
 #include "ZenBehaviour.h"
 #include "Text3D.h"
@@ -446,8 +457,7 @@ bool drawFreeLookController(ControllerType& controller)
         changed = true;
     }
 
-    ImGui::Separator();
-    ImGui::TextUnformatted("Keys");
+    ImGui::SeparatorText("Keys");
     static const char* kActionLabels[] = {"Forward", "Back", "Left", "Right",
                                           "Up",      "Down", "Sprint"};
     for (u8 i = 0; i < static_cast<u8>(ControllerType::Action::Count); ++i)
@@ -467,102 +477,9 @@ bool drawFreeLookController(ControllerType& controller)
     return changed;
 }
 
-// Same true-if-changed convention as drawTextureSlot below.
-bool drawFlagCheckbox(const char* label, MaterialFlags flag, Material& material)
-{
-    bool value = (material.flags & flag) != 0;
-    if (!ImGui::Checkbox(label, &value))
-        return false;
-    material.flags =
-        value ? (material.flags | flag) : (material.flags & ~static_cast<u32>(flag));
-    return true;
-}
-
-// True if `material` changed - the caller is the one holding the working
-// copy, so it decides whether that means writing it back to the renderer.
-bool drawTextureSlot(EditorApplication& app, const char* label, MaterialSlot slot,
-                     Material& material)
-{
-    ImGui::PushID(label);
-    MaterialTexture& texture = material.textures[slot];
- 
-    const bool open = ImGui::TreeNodeEx(
-        label, ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_AllowOverlap);
- 
-    ImGui::SameLine();
-
- 
-    const ImVec2 iconButtonSize(ImGui::GetFrameHeight(), ImGui::GetFrameHeight());
-    const f32 iconsWidth =
-        iconButtonSize.x * 2.0f + ImGui::GetStyle().ItemSpacing.x * 3.0f;
-    const std::string buttonLabel = texture.file.empty() ? "(drop asset here)" : texture.file;
-    ImGui::Button(buttonLabel.c_str(), ImVec2(-iconsWidth, 0.0f));
-
-    bool changed = false;
-    if (ImGui::BeginDragDropTarget())
-    {
-        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kAssetFileDragPayload))
-        {
-            const std::string path(static_cast<const char*>(payload->Data), payload->DataSize);
-            texture.texture = Assets().loadTexture(
-                path, Material::colorSpaceFor(slot, material.flags));
-            // Match MaterialParserInternal's defaults exactly. Otherwise a
-            // newly dropped map uses sampler 0 (or the previous slot's
-            // sampler) until save/reload, then suddenly becomes anisotropic
-            // repeat filtering when the sidecar is parsed.
-            SamplerDesc sampler;
-            sampler.filter = Filter::Anisotropic;
-            sampler.wrapU = Wrap::Repeat;
-            sampler.wrapV = Wrap::Repeat;
-            sampler.wrapW = Wrap::Repeat;
-            sampler.anisotropy = 8.0f;
-            texture.sampler = Assets().getSampler(sampler);
-            texture.source = TextureSource::Static;
-            texture.file = path;
-            changed = true;
-        }
-        ImGui::EndDragDropTarget();
-    }
-
-    // A regular Button, not SmallButton - SmallButton zeroes FramePadding
-    // for a tight inline-with-text look, which leaves no vertical room for
-    // an icon glyph taller than a text line and clips its top edge.
-    ImGui::SameLine();
-    ImGui::BeginDisabled(texture.file.empty());
-    if (ImGui::Button(ICON_MDI_CROSSHAIRS_GPS, iconButtonSize))
-        app.requestRevealAsset(texture.file);
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Reveal in Assets");
-    ImGui::EndDisabled();
-    ImGui::SameLine();
-    ImGui::BeginDisabled(texture.file.empty());
-    if (ImGui::Button(ICON_MDI_DELETE, iconButtonSize))
-    {
-        texture = MaterialTexture();
-        changed = true;
-    }
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Clear");
-    ImGui::EndDisabled();
-
-    if (open)
-    {
-        ImGui::Spacing();
-  
-        if (texture.texture.valid())
-        {
-            const u32 nativeId = app.engine().getGPU().nativeTextureId(texture.texture);
-            ImGui::Image(static_cast<ImTextureID>(static_cast<uintptr_t>(nativeId)),
-                        ImVec2(64.0f, 64.0f));
-        }
-        else
-            ImGui::TextDisabled("No texture assigned");
-        ImGui::TreePop();
-    }
-
-    ImGui::PopID();
-    return changed;
-}
+// Both moved to MaterialEditor (editor/src/MaterialEditor.h) so
+// MaterialPanel can draw the same fields without duplicating them - every
+// call site below now reads MaterialEditor::drawTextureSlot(...).
 
 } // namespace
 
@@ -683,9 +600,9 @@ void InspectorPanel::onImGui()
         return;
     }
     drawHeader(*object);
-    ImGui::Separator();
+    ImGui::SeparatorText("Transform");
     drawTransform(*object);
-    ImGui::Separator();
+    ImGui::SeparatorText("Components");
     drawComponentList(*object);
 }
 
@@ -948,15 +865,53 @@ void InspectorPanel::drawComponentList(GameObject& object)
     drawComponentInstances<Obstacle>(object, app(), toRemove, "Obstacle",
                                      [this](Obstacle& component)
                                      { drawObstacleComponent(component); });
+    drawComponentInstances<Ragdoll>(object, app(), toRemove, "Ragdoll",
+                                    [this, &object](Ragdoll& component)
+                                    { drawRagdollComponent(object, component); });
+    drawComponentInstances<SoftBody>(object, app(), toRemove, "SoftBody",
+                                     [this](SoftBody& component)
+                                     { drawSoftBodyComponent(component); });
+    drawComponentInstances<Fracture>(object, app(), toRemove, "Fracture",
+                                     [this](Fracture& component)
+                                     { drawFractureComponent(component); });
     drawComponentInstances<SelfDestroy>(object, app(), toRemove, "SelfDestroy",
                                         [this, &object](SelfDestroy& component)
                                         { drawSelfDestroyComponent(object, component); });
     drawComponentInstances<Collider>(object, app(), toRemove, "Collider",
                                      [this, &object](Collider& component)
                                      { drawColliderComponent(object, component); });
-    drawComponentInstances<Physics::RigidBody>(object, app(), toRemove, "RigidBody",
-                                                [this, &object](Physics::RigidBody& component)
-                                                { drawRigidBodyComponent(object, component); });
+    drawComponentInstances<BoxCollider>(object, app(), toRemove, "BoxCollider",
+                                        [this](BoxCollider& component)
+                                        { drawBoxColliderComponent(component); });
+    drawComponentInstances<SphereCollider>(object, app(), toRemove, "SphereCollider",
+                                           [this](SphereCollider& component)
+                                           { drawSphereColliderComponent(component); });
+    drawComponentInstances<CapsuleCollider>(object, app(), toRemove, "CapsuleCollider",
+                                            [this](CapsuleCollider& component)
+                                            { drawCapsuleColliderComponent(component); });
+    drawComponentInstances<PlaneCollider>(object, app(), toRemove, "PlaneCollider",
+                                          [this, &object](PlaneCollider& component)
+                                          { drawPlaneColliderComponent(object, component); });
+    drawComponentInstances<MeshCollider>(object, app(), toRemove, "MeshCollider",
+                                         [this, &object](MeshCollider& component)
+                                         { drawMeshColliderComponent(object, component); });
+    // The RigidBody Scene creates under a lone collider (no RigidBody
+    // authored) is not shown through the normal removable header - the user
+    // never added it and removing it here would just make Scene recreate it
+    // on the next collider edit. It shows as plain text instead, and adding a
+    // real RigidBody through "Add Component" promotes this same instance.
+    if (Physics::RigidBody* implicitBody = object.getComponent<Physics::RigidBody>();
+        implicitBody && implicitBody->isImplicit())
+    {
+        ImGui::TextDisabled(ICON_MDI_CUBE_OUTLINE " Static collision body (implicit, from the "
+                                                  "colliders below)");
+    }
+    else
+    {
+        drawComponentInstances<Physics::RigidBody>(object, app(), toRemove, "RigidBody",
+                                                    [this, &object](Physics::RigidBody& component)
+                                                    { drawRigidBodyComponent(object, component); });
+    }
     drawComponentInstances<Physics::Joint>(object, app(), toRemove, "Joint",
                                             [this, &object](Physics::Joint& component)
                                             { drawJointComponent(object, component); });
@@ -968,6 +923,12 @@ void InspectorPanel::drawComponentList(GameObject& object)
     drawComponentInstances<BoneAttachment>(object, app(), toRemove, "BoneAttachment",
                                             [this](BoneAttachment& component)
                                             { drawBoneAttachmentComponent(component); });
+    drawComponentInstances<MorphRenderer>(object, app(), toRemove, "MorphRenderer",
+                                          [this](MorphRenderer& component)
+                                          { drawMorphRendererComponent(component); });
+    drawComponentInstances<TagAttachment>(object, app(), toRemove, "TagAttachment",
+                                          [this](TagAttachment& component)
+                                          { drawTagAttachmentComponent(component); });
     if (Orbit* orbit = object.getComponent<Orbit>())
     {
         ImGui::PushID("Orbit");
@@ -1171,17 +1132,18 @@ void InspectorPanel::drawTerrainComponent(Terrain& terrain)
         changed |= ImGui::SliderFloat("Splat strength", &material.params.custom1.z, 0.0f, 1.0f);
         changed |= ImGui::DragFloat("Rock world scale", &material.params.custom1.w, 0.005f,
                                     0.001f, 100.0f);
-        changed |= drawFlagCheckbox("Cast shadow", MaterialCastShadow, material);
+        changed |= MaterialEditor::drawFlagCheckbox("Cast shadow", MaterialCastShadow, material);
         ImGui::SameLine();
-        changed |= drawFlagCheckbox("Receive shadow", MaterialReceiveShadow, material);
+        changed |=
+            MaterialEditor::drawFlagCheckbox("Receive shadow", MaterialReceiveShadow, material);
 
         ImGui::TextDisabled("Automatic weights: low / base / cliff / high altitude");
-        changed |= drawTextureSlot(app(), "Base / grass", SlotAlbedo, material);
-        changed |= drawTextureSlot(app(), "Cliff / rock", SlotNormal, material);
-        changed |= drawTextureSlot(app(), "Low / sand", SlotSurface, material);
-        changed |= drawTextureSlot(app(), "High / snow", SlotDetail, material);
-        changed |= drawTextureSlot(app(), "RGBA splat map", SlotColorMap, material);
-        changed |= drawTextureSlot(app(), "Macro colour", SlotHeight, material);
+        changed |= MaterialEditor::drawTextureSlot(app(), "Base / grass", SlotAlbedo, material);
+        changed |= MaterialEditor::drawTextureSlot(app(), "Cliff / rock", SlotNormal, material);
+        changed |= MaterialEditor::drawTextureSlot(app(), "Low / sand", SlotSurface, material);
+        changed |= MaterialEditor::drawTextureSlot(app(), "High / snow", SlotDetail, material);
+        changed |= MaterialEditor::drawTextureSlot(app(), "RGBA splat map", SlotColorMap, material);
+        changed |= MaterialEditor::drawTextureSlot(app(), "Macro colour", SlotHeight, material);
     }
 
     if (ImGui::CollapsingHeader("Vegetation generation"))
@@ -1257,8 +1219,7 @@ void InspectorPanel::drawTerrainComponent(Terrain& terrain)
             }
         }
 
-        ImGui::Separator();
-        ImGui::TextUnformatted("RGBA vegetation mask");
+        ImGui::SeparatorText("RGBA Vegetation Mask");
         ImGui::TextDisabled("R grass, G flowers, B bushes, A trees");
         ImGui::Button(terrain.vegetationMaskFile().empty()
                           ? (terrain.hasVegetationMask() ? "Unsaved painted mask" : "Drop mask image here")
@@ -1308,12 +1269,11 @@ void InspectorPanel::drawTerrainComponent(Terrain& terrain)
             changed = true;
         }
         ImGui::EndDisabled();
-        ImGui::Separator();
 
         auto drawSettings = [&](const char* label, Terrain::VegetationSettings& settings) {
             bool settingsChanged = false;
             ImGui::PushID(label);
-            ImGui::TextUnformatted(label);
+            ImGui::SeparatorText(label);
             settingsChanged |= ImGui::DragFloat("Spacing", &settings.spacing, 0.1f, 0.05f, 10000.0f);
             settingsChanged |= ImGui::SliderFloat("Density", &settings.density, 0.0f, 1.0f);
             settingsChanged |= ImGui::SliderFloat("Jitter", &settings.jitter, 0.0f, 1.0f);
@@ -1347,7 +1307,6 @@ void InspectorPanel::drawTerrainComponent(Terrain& terrain)
         }
         ImGui::EndDisabled();
 
-        ImGui::Separator();
         changed |= drawSettings("Trees", terrain.treeGenerationSettings());
         Forest* forest = terrain.owner() ? terrain.owner()->getComponent<Forest>() : nullptr;
         if (!forest)
@@ -1946,8 +1905,7 @@ void InspectorPanel::drawTiledTerrainComponent(TiledTerrain& terrain)
         ImGui::EndDragDropTarget();
     }
 
-    ImGui::Separator();
-    ImGui::TextUnformatted("Map size");
+    ImGui::SeparatorText("Map Size");
     static int newWidth = 8;
     static int newHeight = 8;
     ImGui::DragInt("Width##TiledTerrainMapWidth", &newWidth, 1.0f, 1, 4096);
@@ -1966,8 +1924,7 @@ void InspectorPanel::drawTiledTerrainComponent(TiledTerrain& terrain)
                           "Apocalyx map, drop its grayscale tiles.png below instead.");
     ImGui::Text("Current: %u x %u", terrain.mapWidth(), terrain.mapHeight());
 
-    ImGui::Separator();
-    ImGui::TextUnformatted("Import from image");
+    ImGui::SeparatorText("Import From Image");
     ImGui::Button("Drop grayscale tilemap here", ImVec2(-FLT_MIN, 0.0f));
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("One grayscale pixel is one encoded tile byte. Bits 0-5 select one "
@@ -2049,10 +2006,10 @@ void InspectorPanel::drawRoadComponent(GameObject& object, Road& road)
     }
     if (ImGui::TreeNode("Material"))
     {
-        changed |= drawMaterialFields(road.material());
-        changed |= drawTextureSlot(app(), "Albedo", SlotAlbedo, road.material());
-        changed |= drawTextureSlot(app(), "Normal", SlotNormal, road.material());
-        changed |= drawTextureSlot(app(), "Surface", SlotSurface, road.material());
+        changed |= MaterialEditor::drawFields(app(), road.material());
+        changed |= MaterialEditor::drawTextureSlot(app(), "Albedo", SlotAlbedo, road.material());
+        changed |= MaterialEditor::drawTextureSlot(app(), "Normal", SlotNormal, road.material());
+        changed |= MaterialEditor::drawTextureSlot(app(), "Surface", SlotSurface, road.material());
         ImGui::TreePop();
     }
     ImGui::Text("Points: %u", static_cast<u32>(road.pointCount()));
@@ -2482,19 +2439,19 @@ void InspectorPanel::drawForestComponent(Forest& forest)
         }
         if (ImGui::TreeNode("Bark material"))
         {
-            bool materialChanged = drawMaterialFields(forest.material(speciesIndex, 0));
-            materialChanged |= drawTextureSlot(app(), "Albedo", SlotAlbedo, forest.material(speciesIndex, 0));
-            materialChanged |= drawTextureSlot(app(), "Normal", SlotNormal, forest.material(speciesIndex, 0));
-            materialChanged |= drawTextureSlot(app(), "Surface", SlotSurface, forest.material(speciesIndex, 0));
+            bool materialChanged = MaterialEditor::drawFields(app(), forest.material(speciesIndex, 0));
+            materialChanged |= MaterialEditor::drawTextureSlot(app(), "Albedo", SlotAlbedo, forest.material(speciesIndex, 0));
+            materialChanged |= MaterialEditor::drawTextureSlot(app(), "Normal", SlotNormal, forest.material(speciesIndex, 0));
+            materialChanged |= MaterialEditor::drawTextureSlot(app(), "Surface", SlotSurface, forest.material(speciesIndex, 0));
             if (materialChanged) app().markDirty();
             ImGui::TreePop();
         }
         if (ImGui::TreeNode("Twig material"))
         {
-            bool materialChanged = drawMaterialFields(forest.material(speciesIndex, 1));
-            materialChanged |= drawTextureSlot(app(), "Albedo", SlotAlbedo, forest.material(speciesIndex, 1));
-            materialChanged |= drawTextureSlot(app(), "Normal", SlotNormal, forest.material(speciesIndex, 1));
-            materialChanged |= drawTextureSlot(app(), "Surface", SlotSurface, forest.material(speciesIndex, 1));
+            bool materialChanged = MaterialEditor::drawFields(app(), forest.material(speciesIndex, 1));
+            materialChanged |= MaterialEditor::drawTextureSlot(app(), "Albedo", SlotAlbedo, forest.material(speciesIndex, 1));
+            materialChanged |= MaterialEditor::drawTextureSlot(app(), "Normal", SlotNormal, forest.material(speciesIndex, 1));
+            materialChanged |= MaterialEditor::drawTextureSlot(app(), "Surface", SlotSurface, forest.material(speciesIndex, 1));
             if (materialChanged) app().markDirty();
             ImGui::TreePop();
         }
@@ -3425,14 +3382,69 @@ void InspectorPanel::drawAddComponentSection(GameObject& object)
                 object.addComponent<Collider>();
                 app().markDirty();
             }
+            if (ImGui::MenuItem("Box Collider"))
+            {
+                object.addComponent<BoxCollider>();
+                app().markDirty();
+            }
+            if (ImGui::MenuItem("Sphere Collider"))
+            {
+                object.addComponent<SphereCollider>();
+                app().markDirty();
+            }
+            if (ImGui::MenuItem("Capsule Collider"))
+            {
+                object.addComponent<CapsuleCollider>();
+                app().markDirty();
+            }
+            if (ImGui::MenuItem("Plane Collider"))
+            {
+                object.addComponent<PlaneCollider>();
+                app().markDirty();
+            }
+            if (ImGui::MenuItem("Mesh Collider"))
+            {
+                MeshCollider* collider = object.addComponent<MeshCollider>();
+                if (collider)
+                    collider->rebuild();
+                app().markDirty();
+            }
             if (ImGui::MenuItem("RigidBody"))
             {
-                object.addComponent<Physics::RigidBody>();
+                // A lone collider on this object may already have asked Scene
+                // for an implicit static body - promote that one in place
+                // rather than fail to add a second into the single slot.
+                if (Physics::RigidBody* implicitBody = object.getComponent<Physics::RigidBody>();
+                    implicitBody && implicitBody->isImplicit())
+                {
+                    implicitBody->setImplicit(false);
+                    implicitBody->rebuildColliderShape();
+                }
+                else
+                    object.addComponent<Physics::RigidBody>();
                 app().markDirty();
             }
             if (ImGui::MenuItem("Joint"))
             {
                 object.addComponent<Physics::HingeJoint>();
+                app().markDirty();
+            }
+            if (ImGui::MenuItem("Ragdoll"))
+            {
+                app().recordUndo();
+                object.addComponent<Ragdoll>();
+                app().markDirty();
+            }
+            if (ImGui::MenuItem("SoftBody"))
+            {
+                app().recordUndo();
+                object.addComponent<SoftBody>();
+                app().markDirty();
+            }
+            if (ImGui::MenuItem("Fracture"))
+            {
+                app().recordUndo();
+                object.addComponent<Fracture>();
                 app().markDirty();
             }
             ImGui::EndMenu();
@@ -3504,6 +3516,17 @@ void InspectorPanel::drawAddComponentSection(GameObject& object)
         if (ImGui::MenuItem("Bone Attachment"))
         {
             object.addComponent<BoneAttachment>();
+            app().markDirty();
+        }
+        if (ImGui::MenuItem("Morph Renderer"))
+        {
+            app().recordUndo();
+            object.addComponent<MorphRenderer>();
+            app().markDirty();
+        }
+        if (ImGui::MenuItem("Tag Attachment"))
+        {
+            object.addComponent<TagAttachment>();
             app().markDirty();
         }
         if (ImGui::MenuItem("Animator..."))
@@ -3636,7 +3659,7 @@ void InspectorPanel::drawAddComponentSection(GameObject& object)
         }
     }
 
-    ImGui::Separator();
+    ImGui::SeparatorText("Animation Clips");
     ImGui::TextWrapped("Animation clips (.fbx or .ranim) - one file per clip, Mixamo-style "
                        "exports work as-is.");
     int removeIndex = -1;
@@ -3752,7 +3775,7 @@ void InspectorPanel::drawCameraComponent(Camera& camera)
     ImGui::DragFloat("Aspect", &aspect);
     ImGui::EndDisabled();
 
-    ImGui::Separator();
+    ImGui::SeparatorText("Recording");
     bool recording = camera.recording();
     if (ImGui::Checkbox("Record To Texture", &recording))
     {
@@ -4103,9 +4126,8 @@ void InspectorPanel::drawBillboardComponent(Billboard& billboard)
         app().markDirty();
     }
 
-    ImGui::Separator();
     bool animated = billboard.animated();
-    ImGui::TextUnformatted(animated ? "Animated Atlas" : "Atlas Cell");
+    ImGui::SeparatorText(animated ? "Animated Atlas" : "Atlas Cell");
     int cols = static_cast<int>(billboard.atlasCols());
     int rows = static_cast<int>(billboard.atlasRows());
     bool atlasChanged = false;
@@ -4577,7 +4599,7 @@ void InspectorPanel::drawAudioPlayerComponent(AudioPlayer& player)
                           "falls off faster.");
     ImGui::EndDisabled();
 
-    ImGui::Separator();
+    ImGui::SeparatorText("Playback");
     if (ImGui::Button("Play"))
         player.play();
     if (ImGui::IsItemHovered())
@@ -4748,7 +4770,206 @@ void InspectorPanel::drawColliderComponent(GameObject& object, Collider& collide
     ImGui::Unindent(14.0f);
 }
 
-void InspectorPanel::drawRigidBodyComponent(GameObject&, Physics::RigidBody& body)
+void InspectorPanel::drawBoxColliderComponent(BoxCollider& collider)
+{
+    ImGui::Indent(14.0f);
+
+    glm::vec3 center = collider.center();
+    if (ImGui::DragFloat3("Center", &center.x, 0.02f, -1000.0f, 1000.0f, "%.3f"))
+    {
+        collider.setCenter(center);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Offset of the box from this object's origin, before its own scale.");
+
+    glm::vec3 size = collider.size();
+    if (ImGui::DragFloat3("Size", &size.x, 0.02f, 0.001f, 1000.0f, "%.3f"))
+    {
+        collider.setSize(glm::max(size, glm::vec3(0.001f)));
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Whole edge length on each axis - Unity's convention, not the half "
+                         "extent the BoxShape underneath is actually built with.");
+
+    ImGui::Unindent(14.0f);
+}
+
+void InspectorPanel::drawSphereColliderComponent(SphereCollider& collider)
+{
+    ImGui::Indent(14.0f);
+
+    glm::vec3 center = collider.center();
+    if (ImGui::DragFloat3("Center", &center.x, 0.02f, -1000.0f, 1000.0f, "%.3f"))
+    {
+        collider.setCenter(center);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Offset of the sphere from this object's origin, before its own scale.");
+
+    f32 radius = collider.radius();
+    if (ImGui::DragFloat("Radius", &radius, 0.02f, 0.001f, 1000.0f, "%.3f"))
+    {
+        collider.setRadius(glm::max(radius, 0.001f));
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Sphere radius, in local units before this object's own scale.");
+
+    ImGui::Unindent(14.0f);
+}
+
+void InspectorPanel::drawCapsuleColliderComponent(CapsuleCollider& collider)
+{
+    ImGui::Indent(14.0f);
+
+    glm::vec3 center = collider.center();
+    if (ImGui::DragFloat3("Center", &center.x, 0.02f, -1000.0f, 1000.0f, "%.3f"))
+    {
+        collider.setCenter(center);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Offset of the capsule from this object's origin, before its own scale.");
+
+    f32 radius = collider.radius();
+    f32 height = collider.height();
+    bool changed = ImGui::DragFloat("Radius", &radius, 0.02f, 0.001f, 1000.0f, "%.3f");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Radius of the round cross-section and its two end caps.");
+    changed |= ImGui::DragFloat("Height", &height, 0.02f, 0.001f, 1000.0f, "%.3f");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Total height cap to cap. The straight segment between the caps is "
+                         "height - 2*radius, clamped to zero.");
+    if (changed)
+    {
+        collider.setRadius(glm::max(radius, 0.001f));
+        collider.setHeight(glm::max(height, 0.001f));
+        app().markDirty();
+    }
+
+    static const char* kDirectionNames[] = {"X", "Y", "Z"};
+    int directionIndex = static_cast<int>(collider.direction());
+    if (ImGui::Combo("Direction", &directionIndex, kDirectionNames, IM_ARRAYSIZE(kDirectionNames)))
+    {
+        collider.setDirection(static_cast<CapsuleColliderDirection>(directionIndex));
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Local axis the capsule stands along - a fixed axis, not a free "
+                         "orientation, the same restriction Unity's own component has.");
+
+    ImGui::Unindent(14.0f);
+}
+
+void InspectorPanel::drawPlaneColliderComponent(GameObject& object, PlaneCollider& collider)
+{
+    ImGui::Indent(14.0f);
+
+    glm::vec3 center = collider.center();
+    if (ImGui::DragFloat3("Center", &center.x, 0.02f, -1000.0f, 1000.0f, "%.3f"))
+    {
+        collider.setCenter(center);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Point the infinite plane passes through, before this object's own "
+                         "scale.");
+
+    glm::vec3 normal = collider.normal();
+    if (ImGui::DragFloat3("Normal", &normal.x, 0.01f, -1.0f, 1.0f, "%.3f"))
+    {
+        collider.setNormal(normal);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Plane normal, before this object's own rotation. Normalized when the "
+                         "shape is built.");
+
+    Physics::RigidBody* body = object.getComponent<Physics::RigidBody>();
+    if (body && body->isDynamic())
+    {
+        ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.2f, 1.0f),
+                           "A plane has no volume or inertia - it cannot be a Dynamic body's "
+                           "shape. This shape is dropped: the object still falls, but has no "
+                           "collision, until the body is Static or Kinematic.");
+        if (ImGui::Button("Make Body Static"))
+        {
+            body->setBodyType(Physics::BodyType::Static);
+            app().markDirty();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("A plane can only ever be static geometry - there is no convex "
+                              "equivalent the way MeshCollider has.");
+    }
+
+    ImGui::Unindent(14.0f);
+}
+
+void InspectorPanel::drawMeshColliderComponent(GameObject& object, MeshCollider& collider)
+{
+    ImGui::Indent(14.0f);
+
+    bool convex = collider.convex();
+    if (ImGui::Checkbox("Convex", &convex))
+    {
+        collider.setConvex(convex);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Off builds a concave TrimeshShape, valid only on a static body. On "
+                         "builds a ConvexHullShape through ConvexHullComputer, which works on a "
+                         "dynamic body exactly as this checkbox promises.");
+
+    Physics::RigidBody* body = object.getComponent<Physics::RigidBody>();
+    if (!convex && body && body->isDynamic())
+    {
+        ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.2f, 1.0f),
+                           "A concave mesh has no single inertia tensor - this shape is dropped: "
+                           "the object still falls, but has no collision, until it is convex or "
+                           "the body is Static/Kinematic.");
+        if (ImGui::Button("Turn Convex On"))
+        {
+            collider.setConvex(true);
+            app().markDirty();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Rebuilds this collider as a ConvexHullShape - the mesh's outer "
+                              "hull, concave bites filled in.");
+        ImGui::SameLine();
+        if (ImGui::Button("Make Body Static"))
+        {
+            body->setBodyType(Physics::BodyType::Static);
+            app().markDirty();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Keeps the exact concave mesh, at the cost of the object never "
+                              "moving under simulation.");
+    }
+
+    if (collider.shape())
+        ImGui::TextDisabled("%u triangles baked from the sibling MeshRenderer.",
+                            collider.triangleCount());
+    else
+        ImGui::TextDisabled("No sibling MeshRenderer with geometry to build from.");
+
+    if (ImGui::Button("Rebuild From MeshRenderer"))
+    {
+        collider.rebuild();
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Re-reads the sibling MeshRenderer's current mesh asset and rebuilds "
+                         "the shape - never baked to world space, unlike Collider's own Mesh "
+                         "shape, since a compound child is placed by the body's transform every "
+                         "step.");
+
+    ImGui::Unindent(14.0f);
+}
+
+void InspectorPanel::drawRigidBodyComponent(GameObject& object, Physics::RigidBody& body)
 {
     ImGui::Indent(14.0f);
 
@@ -4764,70 +4985,34 @@ void InspectorPanel::drawRigidBodyComponent(GameObject&, Physics::RigidBody& bod
                          "gravity. Kinematic is driven by this object's own transform and pushes "
                          "anything resting on it without ever being pushed back.");
 
-    static const char* kShapeNames[] = {"Sphere", "Box", "Capsule"};
-    int shapeIndex = static_cast<int>(body.shapeKind()) - 1;
-    if (ImGui::Combo("Shape", &shapeIndex, kShapeNames, IM_ARRAYSIZE(kShapeNames)))
+    // The shape is authored with collider components, never here: setSphere()/
+    // setBox()/setCapsule() stay on RigidBody for code that builds a body
+    // outright (tests, physics_lab, script bindings), but an editable field
+    // for them would be a second way to say the same thing, and the two
+    // disagree the moment a collider is added.
+    const usize colliderCount = object.componentCount<BoxCollider>() +
+                                object.componentCount<SphereCollider>() +
+                                object.componentCount<CapsuleCollider>() +
+                                object.componentCount<PlaneCollider>() +
+                                object.componentCount<MeshCollider>();
+    if (colliderCount > 0)
     {
-        switch (static_cast<Physics::RigidBodyShape>(shapeIndex + 1))
-        {
-        case Physics::RigidBodyShape::Sphere: body.setSphere(body.radius()); break;
-        case Physics::RigidBodyShape::Box: body.setBox(body.halfExtents()); break;
-        case Physics::RigidBodyShape::Capsule: body.setCapsule(body.radius(), body.height()); break;
-        default: break;
-        }
-        app().markDirty();
+        ImGui::TextDisabled(ICON_MDI_CUBE_OUTLINE " Shape from %zu collider component%s",
+                            colliderCount, colliderCount == 1 ? "" : "s");
+        if (!body.shape() && body.isDynamic())
+            ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.2f, 1.0f),
+                               "No shape installed: a concave collider was rejected for a Dynamic "
+                               "body. This object falls with no collision - see the Plane/Mesh "
+                               "Collider section below to fix it.");
     }
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("The volume the simulation collides and computes inertia with.");
-
-    switch (body.shapeKind())
+    else
     {
-    case Physics::RigidBodyShape::Sphere:
-    {
-        f32 radius = body.radius();
-        if (ImGui::DragFloat("Radius", &radius, 0.02f, 0.001f, 1000.0f, "%.3f"))
-        {
-            body.setSphere(glm::max(radius, 0.001f));
-            app().markDirty();
-        }
+        ImGui::TextColored(ImVec4(1.0f, 0.7f, 0.2f, 1.0f),
+                           "No shape: add a Box/Sphere/Capsule/Plane/Mesh Collider component.");
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Sphere radius, in local units before the object's own scale.");
-        break;
+            ImGui::SetTooltip("A body with no shape is simulated but collides with nothing - a "
+                              "Dynamic one falls straight through the world.");
     }
-    case Physics::RigidBodyShape::Box:
-    {
-        glm::vec3 halfExtents = body.halfExtents();
-        if (ImGui::DragFloat3("Half Extents", &halfExtents.x, 0.02f, 0.001f, 1000.0f, "%.3f"))
-        {
-            body.setBox(glm::max(halfExtents, glm::vec3(0.001f)));
-            app().markDirty();
-        }
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Half the box's size on each axis, before the object's own scale.");
-        break;
-    }
-    case Physics::RigidBodyShape::Capsule:
-    {
-        f32 radius = body.radius();
-        f32 height = body.height();
-        bool changed = ImGui::DragFloat("Radius", &radius, 0.02f, 0.001f, 1000.0f, "%.3f");
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Radius of the round cross-section and its two end caps.");
-        changed |= ImGui::DragFloat("Height", &height, 0.02f, 0.001f, 1000.0f, "%.3f");
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Total height cap to cap. The straight segment between the caps "
-                             "is height - 2*radius, clamped to zero.");
-        if (changed)
-        {
-            body.setCapsule(glm::max(radius, 0.001f), glm::max(height, 0.001f));
-            app().markDirty();
-        }
-        break;
-    }
-    case Physics::RigidBodyShape::None:
-        break;
-    }
-
     f32 mass = body.mass();
     if (ImGui::DragFloat("Mass", &mass, 0.05f, 0.001f, 100000.0f, "%.3f"))
     {
@@ -5783,8 +5968,7 @@ void InspectorPanel::drawMeshRenderer(GameObject& object, MeshRenderer& renderer
         resetPrimitiveSettings(kind);
     }
 
-    ImGui::Separator();
-    ImGui::TextUnformatted("Create Primitive");
+    ImGui::SeparatorText("Create Primitive");
 
     int kindIndex = static_cast<int>(mPrimitiveKind);
     ImGui::SetNextItemWidth(-FLT_MIN);
@@ -5888,236 +6072,8 @@ void InspectorPanel::drawMeshRenderer(GameObject& object, MeshRenderer& renderer
     }
 }
 
-// One slot's worth of fields - Base Color through Clear Textures, the same
-// set every slot needs. Returns true if `material` changed; the caller
-// decides what that means for the slot it came from.
-bool InspectorPanel::drawMaterialFields(Material& material)
-{
-    bool changed = false;
-    static const char* kBlendNames[] = {"Opaque", "Alpha", "Additive", "Multiply",
-                                        "Premultiplied Alpha", "Add Colors", "Subtract Colors"};
-    int blend = static_cast<int>(material.blend);
-    if (ImGui::Combo("Blend Mode", &blend, kBlendNames, IM_ARRAYSIZE(kBlendNames)))
-    {
-        material.blend = static_cast<BlendMode>(blend);
-        changed = true;
-    }
-
-    static const char* kCullNames[] = {"None", "Back", "Front"};
-    int cull = static_cast<int>(material.cull);
-    ImGui::BeginDisabled((material.flags & MaterialTwoSided) != 0);
-    if (ImGui::Combo("Cull Mode", &cull, kCullNames, IM_ARRAYSIZE(kCullNames)))
-    {
-        material.cull = static_cast<CullMode>(cull);
-        changed = true;
-    }
-    ImGui::EndDisabled();
-
-    bool depthWrite = (material.flags & MaterialNoDepthWrite) == 0;
-    if (ImGui::Checkbox("Depth Write", &depthWrite))
-    {
-        material.flags = depthWrite ? (material.flags & ~MaterialNoDepthWrite)
-                                    : (material.flags | MaterialNoDepthWrite);
-        changed = true;
-    }
-
-    if (material.textures[SlotLightmap].texture.valid())
-    {
-        ImGui::TextColored(ImVec4(0.45f, 0.85f, 0.55f, 1.0f), ICON_MDI_LIGHTBULB_ON " Lightmapped");
-        ImGui::TextDisabled("Sun and ambient come from the baked texture, through UV2. Point and "
-                           "spot lights still light this surface in real time.");
-        ImGui::Separator();
-    }
-
-    changed |= ImGui::ColorEdit3("Base Color", &material.params.baseColor.x);
-    changed |= ImGui::DragFloat("Roughness", &material.params.surface.x, 0.01f, 0.0f, 1.0f);
-    changed |= ImGui::DragFloat("Metallic", &material.params.surface.y, 0.01f, 0.0f, 1.0f);
-    if (material.params.surface.w <= 0.0f)
-        material.params.surface.w = 1.0f;
-    changed |= ImGui::DragFloat("Normal Strength", &material.params.surface.w, 0.01f, 0.0f, 4.0f);
-    if (material.params.custom1.y <= 0.0f)
-        material.params.custom1.y = 0.05f;
-    ImGui::BeginDisabled(!(material.flags & MaterialParallax));
-    changed |= ImGui::DragFloat("Parallax Scale", &material.params.custom1.y, 0.001f, 0.0f, 0.2f,
-                                "%.3f");
-    ImGui::EndDisabled();
-
-    // emissive.w, not the flags above, is what makes this glow rather than
-    // just tint: lit.frag adds emissive.rgb * emissive.w straight into the
-    // HDR colour (lit.frag:927), so a value past 1 is what clears bloom's
-    // threshold and actually blooms - a colour alone never will, same as
-    // the sponza demo's own Glow panel drives it.
-    changed |= ImGui::ColorEdit3("Emissive", &material.params.emissive.x);
-    changed |= ImGui::SliderFloat("Glow Strength", &material.params.emissive.w, 0.0f, 12.0f, "%.1f");
-    if (material.params.emissive.w > 0.0f)
-        ImGui::TextDisabled("Needs Post Process (bloom) on in the Viewport toolbar to bloom");
-
-    changed |= drawFlagCheckbox("Lit", MaterialLit, material);
-    ImGui::SameLine();
-    changed |= drawFlagCheckbox("Two Sided", MaterialTwoSided, material);
-    ImGui::SameLine();
-    changed |= drawFlagCheckbox("Alpha Test", MaterialAlphaTest, material);
-    if (material.flags & MaterialAlphaTest)
-        changed |= ImGui::SliderFloat("Alpha Cutoff", &material.params.surface.z, 0.0f, 1.0f);
-
-    const bool lightmapped = material.textures[SlotLightmap].texture.valid();
-
-    changed |= drawFlagCheckbox("Cast Shadow", MaterialCastShadow, material);
-    ImGui::SameLine();
-    ImGui::BeginDisabled(lightmapped);
-    changed |= drawFlagCheckbox("Receive Shadow", MaterialReceiveShadow, material);
-    ImGui::EndDisabled();
-    if (lightmapped && ImGui::IsItemHovered())
-        ImGui::SetTooltip("Baked into the lightmap. Sampling the cascades as well would light the "
-                         "same sun twice, so the shader skips them entirely.");
-
-    // Opt-in, not implied by Metallic: EnvironmentReflection() is only added
-    // to the shaded colour #ifdef HAS_REFLECTION (lit.frag) - a probe is
-    // captured from one point, so away from it a box projection only
-    // approximates, and every surface paying for that unasked is how a flat
-    // floor ends up with the sky pasted on it in a hard-edged patch.
-    changed |= drawFlagCheckbox("Reflection", MaterialReflection, material);
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Metallic alone reflects nothing - Reflection is what samples the "
-                          "environment probe");
-    ImGui::SameLine();
-
-    // A different technique from Reflection above: this samples the frame's
-    // one planar capture (Renderer::executeReflection(), lit.frag's
-    // HAS_MIRROR) instead of the environment cube - exact instead of
-    // approximate, but only for a flat surface and only one per frame.
-    // Hierarchy > Create > Special Nodes > Mirror sets this up already;
-    // exposed here too for turning it on/off or tuning strength by hand.
-    changed |= drawFlagCheckbox("Mirror", MaterialMirror, material);
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("A flat mirror - exact planar reflection instead of Reflection's "
-                          "cubemap approximation, but only one MaterialMirror surface reflects "
-                          "per frame (the first one found).");
-    if (material.flags & MaterialMirror)
-    {
-        if (ImGui::SliderFloat("Mirror Strength", &material.params.custom0.x, 0.0f, 1.0f))
-            changed = true;
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("How much of the shaded colour the reflection replaces, weighted "
-                              "by a Fresnel curve so a grazing angle reflects more than a "
-                              "face-on one.");
-
-        // custom0.y: Renderer::executeReflection() reads this straight off
-        // the winning MaterialMirror instance - only one mirror's reflection
-        // texture exists per frame (the "first one found" rule), so its
-        // Quality is the only one that matters that frame regardless of how
-        // many other Mirror surfaces sit unused in the scene.
-        static const f32 kQualityScales[] = {0.25f, 0.5f, 1.0f};
-        static const char* kQualityNames[] = {"Low", "Medium", "High"};
-        int qualityIndex = 1;
-        for (int i = 0; i < IM_ARRAYSIZE(kQualityScales); ++i)
-            if (glm::abs(material.params.custom0.y - kQualityScales[i]) < 0.001f)
-                qualityIndex = i;
-        if (ImGui::Combo("Quality", &qualityIndex, kQualityNames, IM_ARRAYSIZE(kQualityNames)))
-        {
-            material.params.custom0.y = kQualityScales[qualityIndex];
-            changed = true;
-        }
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Resolution of the reflection texture, as a fraction of the "
-                              "screen. Only matters when this is the one Mirror the scene "
-                              "actually reflects through this frame - give High to whichever "
-                              "one the camera is pointed at, Low to a background one.");
-
-        if (ImGui::SliderFloat("Bump Strength", &material.params.custom0.z, 0.0f, 0.05f, "%.3f"))
-            changed = true;
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Distorts the reflection using this material's own Normal map - "
-                              "0 is a perfectly flat mirror, higher looks like slightly uneven "
-                              "or rippled glass. Needs a Normal texture assigned below to do "
-                              "anything.");
-
-        if (material.params.custom0.w <= 0.0f)
-            material.params.custom0.w = 1.0f;
-        if (ImGui::SliderFloat("Zoom", &material.params.custom0.w, 0.3f, 3.0f, "%.2f"))
-            changed = true;
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Widens (>1) or narrows (<1) the reflected camera's own frustum, "
-                              "which is already fitted to this Mirror's own rectangle - 1 is "
-                              "that exact fit. Above 1 buys a little extra room past the edges "
-                              "(useful with Bump); below 1 crops in, more distortion at the "
-                              "rim either way.");
-
-        if (ImGui::DragFloat("Far Plane", &material.params.custom1.x, 10.0f, 0.0f, 100000.0f,
-                             material.params.custom1.x <= 0.0f ? "Auto" : "%.0f"))
-            changed = true;
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("How far the reflected camera can see. 0 is automatic - twice the "
-                              "distance to the mirror, floored at 5000 - which Renderer:: "
-                              "executeReflection() has no better guess than since a scene's "
-                              "real far plane is not tracked anywhere past the main camera's "
-                              "own projection matrix. Set this by hand if the reflection is "
-                              "missing anything that should be far behind the mirror.");
-    }
-
-    // No auto-attached probe here any more: a probe is its own placeable
-    // object (Hierarchy > Create > Special Nodes > Reflection Probe), the
-    // way a Camera or a Light is - drop one where a room needs its own
-    // capture, parent it under this object or leave it standalone,
-    // Scene::resolveNearestProbe() picks whichever is closest per object.
-    if (material.flags & MaterialReflection)
-        ImGui::TextDisabled("Reflects the nearest Reflection Probe object, or the scene's "
-                            "global one when none is in range.");
-
-    changed |= drawFlagCheckbox("Parallax", MaterialParallax, material);
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Offsets the UV by view angle using the Height slot below, before "
-                          "Albedo/Normal/Surface sample it - needs a Height texture assigned to "
-                          "do anything. Parallax Scale is up with Roughness/Metallic.");
-    ImGui::SameLine();
-    changed |= drawFlagCheckbox("Metallic-Roughness Map", MaterialMetallicRoughnessMap, material);
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Reads the Surface slot below as a glTF-style metallic-roughness "
-                          "texture (G = roughness, B = metalness) instead of the legacy "
-                          "specular map (R channel, roughness = 1 - specular) - a glTF import's "
-                          "own metallicRoughnessTexture wants this on.");
-
-    ImGui::Spacing();
-    ImGui::TextUnformatted("UV Transform");
-    changed |= ImGui::DragFloat2("Tiling", &material.params.uvTransform.x, 0.01f, -1000.0f,
-                                 1000.0f, "%.3f");
-    changed |= ImGui::DragFloat2("Offset", &material.params.uvTransform.z, 0.01f, -1000.0f,
-                                 1000.0f, "%.3f");
-
-    ImGui::Spacing();
-    ImGui::TextDisabled("Drag a file from Assets onto a slot");
-    changed |= drawTextureSlot(app(), "Albedo", SlotAlbedo, material);
-    ImGui::Spacing();
-    changed |= drawTextureSlot(app(), "Normal", SlotNormal, material);
-    ImGui::Spacing();
-    changed |= drawTextureSlot(app(), "Surface", SlotSurface, material);
-    ImGui::Spacing();
-    changed |= drawTextureSlot(app(), "Emissive", SlotEmissive, material);
-    ImGui::Spacing();
-    changed |= drawTextureSlot(app(), "Height", SlotHeight, material);
-    ImGui::Spacing();
-    changed |= drawTextureSlot(app(), "Lightmap", SlotLightmap, material);
-
-    if (ImGui::Button("Clear Textures", ImVec2(-FLT_MIN, 0.0f)))
-    {
-        for (u32 slot = 0; slot < MaterialSlotCount; ++slot)
-            material.textures[slot] = MaterialTexture();
-        changed = true;
-    }
-    // Worth saying plainly, because it is the one thing that makes a metal
-    // read as painted stone rather than as metal: F0 is mix(0.04, albedo,
-    // metallic) per pixel (lit.frag), so at metallic 1 the albedo texture
-    // tints the mirror itself. A flat Base Color is what gives a clean one -
-    // the sponza mirror ball carries no albedo map for exactly this reason.
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Empties every texture slot. At high Metallic the albedo texture "
-                          "tints the reflection itself, so a flat Base Color is what makes a "
-                          "clean mirror.");
-
-    if (changed)
-        material.paramsDirty = true;
-    return changed;
-}
+// Moved to MaterialEditor::drawFields() (editor/src/MaterialEditor.h) so
+// MaterialPanel can draw the same fields without duplicating them.
 
 // One CollapsingHeader per material slot - a mesh with several submeshes
 // (Sponza's ~25 materials, say) used to only ever expose slot 0 here, the
@@ -6263,7 +6219,7 @@ void InspectorPanel::drawMeshMaterial(MeshRenderer& renderer)
         Material material =
             renderer.materialOverrideCount() > 0 ? renderer.materialOverrides()[0]
                                                  : defaultPrimitiveMaterial();
-        if (drawMaterialFields(material))
+        if (MaterialEditor::drawFields(app(), material))
         {
             renderer.setMaterialOverride(0, material);
             app().markDirty();
@@ -6393,7 +6349,7 @@ void InspectorPanel::drawMeshMaterial(MeshRenderer& renderer)
                                       "all of them (reimport via Assets to split instead)",
                                 sharedBy - 1);
 
-        if (open && drawMaterialFields(material))
+        if (open && MaterialEditor::drawFields(app(), material))
         {
             u32 targetSlot = slot;
             if (sharedBy > 1 && haveImportedData &&
@@ -6655,7 +6611,7 @@ void InspectorPanel::drawNavMeshSurfaceComponent(GameObject& object, NavMeshSurf
     if (dirty)
         app().markDirty();
 
-    ImGui::Separator();
+    ImGui::SeparatorText("Bake");
     glm::vec3 groundSeed = surface.groundSeed();
     ImGui::TextWrapped("Ground seed: only what a walker can actually reach from here survives - "
                       "a flat roof with no stairs down to it passes the same slope test the "
@@ -6876,7 +6832,7 @@ void InspectorPanel::drawAgentComponent(Agent& agent)
                          "backwards wants 180; one that flies sideways, 90 or -90. Leave at 0 "
                          "for a mesh authored facing forward.");
 
-    ImGui::Separator();
+    ImGui::SeparatorText("Behaviors");
     drawAgentBehaviors(agent);
 
     ImGui::Unindent(14.0f);
@@ -7206,6 +7162,1021 @@ void InspectorPanel::drawObstacleComponent(Obstacle& obstacle)
         obstacle.removeShape(shapeToRemove);
         app().markDirty();
     }
+
+    ImGui::Unindent(14.0f);
+}
+
+namespace
+{
+const char* ragdollPartLabel(Physics::RagdollPart part)
+{
+    switch (part)
+    {
+    case Physics::RagdollPart::Hips: return "Hips";
+    case Physics::RagdollPart::Head: return "Head";
+    case Physics::RagdollPart::LeftUpperArm: return "Left Upper Arm";
+    case Physics::RagdollPart::LeftLowerArm: return "Left Lower Arm";
+    case Physics::RagdollPart::RightUpperArm: return "Right Upper Arm";
+    case Physics::RagdollPart::RightLowerArm: return "Right Lower Arm";
+    case Physics::RagdollPart::LeftUpperLeg: return "Left Upper Leg";
+    case Physics::RagdollPart::LeftLowerLeg: return "Left Lower Leg";
+    case Physics::RagdollPart::RightUpperLeg: return "Right Upper Leg";
+    case Physics::RagdollPart::RightLowerLeg: return "Right Lower Leg";
+    default: return "(none)";
+    }
+}
+
+// The four parts build() joints to their parent with a HingeJoint (elbows,
+// knees) rather than a free PointJoint - see isLowerLimb() in Ragdoll.cpp.
+// Duplicated here as a plain enum comparison, not a reimplementation of any
+// solving logic: it only decides which fields this inspector shows.
+bool ragdollPartIsHinge(Physics::RagdollPart part)
+{
+    return part == Physics::RagdollPart::LeftLowerArm || part == Physics::RagdollPart::RightLowerArm ||
+          part == Physics::RagdollPart::LeftLowerLeg || part == Physics::RagdollPart::RightLowerLeg;
+}
+
+// Every other resolved part except Hips - the unjointed root - is jointed to
+// its parent with a ConeTwistJoint; see the same isLowerLimb() split in
+// Ragdoll.cpp.
+bool ragdollPartIsConeTwist(Physics::RagdollPart part)
+{
+    return !ragdollPartIsHinge(part) && part != Physics::RagdollPart::Hips;
+}
+} // namespace
+
+void InspectorPanel::drawRagdollComponent(GameObject& object, Ragdoll& ragdoll)
+{
+    ImGui::Indent(14.0f);
+
+    ragdoll.ensureBuilt();
+
+    // A different object (or the same one losing its Ragdoll) took over the
+    // Inspector since last frame - the viewport gizmo's own idea of which
+    // part is being edited has to drop with it, the same reason
+    // AnimationPanel clears animationPoseTarget() on a selection change.
+    if (mRagdollObjectId != object.id())
+    {
+        mRagdollObjectId = object.id();
+        app().ragdollPartTarget() = EditorApplication::RagdollPartTarget();
+    }
+
+    // One line answering the question the viewport gizmo cannot: it draws
+    // every resolved part's placement from the live animated pose whether or
+    // not physics is actually running (Ragdoll::previewPart(), Ragdoll.cpp) -
+    // so the parts sitting in the right place proves nothing about whether
+    // this ragdoll ever entered the simulation. This is the one place that
+    // does.
+    if (!ragdoll.active())
+    {
+        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f),
+                           "Not simulating - the viewport preview above tracks the animated pose, "
+                           "not physics.");
+        if (!object.active() || !ragdoll.Component::active())
+            ImGui::TextColored(
+                ImVec4(1.0f, 0.75f, 0.3f, 1.0f),
+                "This component is Disabled (see the checkbox above) - Activate On Start and "
+                "script calls to activate() are both skipped while it stays off.");
+        else if (!ragdoll.physics().valid())
+            ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f),
+                               "Not built: no Animator/skeleton resolved a single tracked bone.");
+        else if (!ragdoll.activateOnStart())
+            ImGui::TextDisabled(
+                "Activate On Start is off - nothing will activate this ragdoll at Play unless a "
+                "script calls Ragdoll.activate().");
+    }
+    else
+        ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.4f, 1.0f), "Simulating.");
+
+    if (Physics::RigidBody* siblingBody = object.getComponent<Physics::RigidBody>();
+        siblingBody && !siblingBody->isImplicit())
+    {
+        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f),
+                           "This object also has its own RigidBody component - the ragdoll builds "
+                           "and drives its own ten bodies and never reads this one. Left Dynamic "
+                           "with no shape, it falls under gravity with no collision every Play and "
+                           "drags this object down with it; remove it unless something else needs "
+                           "it.");
+    }
+
+    bool activateOnStart = ragdoll.activateOnStart();
+    if (ImGui::Checkbox("Activate On Start", &activateOnStart))
+    {
+        ragdoll.setActivateOnStart(activateOnStart);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Activate the ragdoll from this object's first simulated update, with "
+                         "no script needed - what lets a death pose be tested from Play alone.");
+
+    u32 collisionMask = ragdoll.collisionMask();
+    if (ImGui::InputScalar("Collision Mask", ImGuiDataType_U32, &collisionMask, nullptr, nullptr,
+                           "%08X", ImGuiInputTextFlags_CharsHexadecimal))
+    {
+        ragdoll.setCollisionMask(collisionMask);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Bitmask of the group(s) every part of this ragdoll is allowed to "
+                         "collide with.");
+
+    f32 totalMass = ragdoll.physics().totalMass();
+    if (ImGui::DragFloat("Total Mass", &totalMass, 0.5f, 10.0f, 300.0f, "%.1f kg"))
+    {
+        ragdoll.physics().setTotalMass(totalMass);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Kilograms for the WHOLE ragdoll - an average adult human (75) by "
+                         "default. Shared out over the ten parts by a fixed anatomical table "
+                         "(Winter, 2009), not by shape volume: a cartoon model with an oversized "
+                         "head still gets a realistic head mass, which is what keeps the joint "
+                         "mass ratios a solver can actually converge on regardless of the model's "
+                         "own proportions. Each part's Mass below is this times its own fixed "
+                         "share; only this one number needs changing to make the whole ragdoll "
+                         "heavier or lighter.");
+
+    if (ragdoll.active())
+    {
+        if (ImGui::Button("Deactivate", ImVec2(-FLT_MIN, 0.0f)))
+            ragdoll.deactivate();
+    }
+    else if (ImGui::Button("Activate", ImVec2(-FLT_MIN, 0.0f)))
+        ragdoll.activate();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Only takes effect while the scene is simulating (Play): the editor's "
+                         "own frame does not step physics, so an activated ragdoll just sits "
+                         "wherever the animation last left it until Play runs.");
+
+    const u32 resolvedCount = ragdoll.physics().resolvedCount();
+    constexpr u32 partCount = static_cast<u32>(Physics::RagdollPart::Count);
+    ImGui::TextDisabled("%u/%u parts resolved against the Animator's skeleton.", resolvedCount,
+                       partCount);
+    if (resolvedCount < partCount)
+        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f),
+                           "Unresolved parts below have no bone yet - pick one by hand or leave "
+                           "them out of the ragdoll.");
+
+    ImGui::Separator();
+    for (u32 i = 0; i < partCount; ++i)
+        drawRagdollPart(object, ragdoll, static_cast<Physics::RagdollPart>(i));
+
+    ImGui::Unindent(14.0f);
+}
+
+void InspectorPanel::drawRagdollPart(GameObject&, Ragdoll& ragdoll, Physics::RagdollPart part)
+{
+    static const char* const kShapeKindNames[] = {"Capsule", "Box", "Sphere"};
+
+    const Skeleton* skeleton = ragdoll.skeleton();
+    Physics::Ragdoll& physics = ragdoll.physics();
+    Physics::Ragdoll::PartProfile& profile = physics.profile(part);
+    const bool resolved = physics.resolved(part);
+    const u32 partIndex = static_cast<u32>(part);
+
+    ImGui::PushID(static_cast<int>(partIndex));
+    const bool isTarget = app().ragdollPartTarget().part == static_cast<s32>(partIndex);
+    ImGuiTreeNodeFlags headerFlags = ImGuiTreeNodeFlags_None;
+    if (isTarget)
+        headerFlags |= ImGuiTreeNodeFlags_Selected;
+    if (!resolved)
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.75f, 0.3f, 1.0f));
+    const std::string headerLabel =
+        std::string(ragdollPartLabel(part)) + (resolved ? "" : " (unresolved)");
+    const bool open = ImGui::CollapsingHeader(headerLabel.c_str(), headerFlags);
+    if (!resolved)
+        ImGui::PopStyleColor();
+    // A plain click on the header - open or not - is what a viewport pick
+    // does too: it arms this part as the gizmo/selection target without
+    // requiring the section to also be expanded.
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && !ImGui::IsItemToggledOpen())
+        app().ragdollPartTarget().part = static_cast<s32>(partIndex);
+    if (!open)
+    {
+        ImGui::PopID();
+        return;
+    }
+
+    ImGui::Indent(10.0f);
+
+    ImGui::TextUnformatted("Bone");
+    ImGui::SameLine();
+    const std::string boneName = profile.boneName.empty() ? std::string("(none)") : profile.boneName;
+    if (ImGui::Button((boneName + "##select_ragdoll_bone").c_str(), ImVec2(-FLT_MIN, 0.0f)))
+    {
+        mBoneFilter[0] = '\0';
+        mRagdollBonePickTarget = static_cast<s32>(partIndex);
+        ImGui::OpenPopup("Select Ragdoll Bone");
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("The bone build() resolved (or the one picked here by hand) that this "
+                         "part's RigidBody tracks.");
+
+    ImGui::SetNextWindowSize(ImVec2(340.0f, 420.0f), ImGuiCond_Appearing);
+    if (mRagdollBonePickTarget == static_cast<s32>(partIndex) &&
+        ImGui::BeginPopup("Select Ragdoll Bone"))
+    {
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        if (ImGui::IsWindowAppearing())
+            ImGui::SetKeyboardFocusHere();
+        ImGui::InputTextWithHint("##ragdoll_bone_filter", ICON_MDI_MAGNIFY " Filter", mBoneFilter,
+                                 sizeof(mBoneFilter));
+        ImGui::Separator();
+        if (skeleton)
+        {
+            ImGui::BeginChild("##ragdoll_bone_tree", ImVec2(0.0f, 0.0f), false,
+                              ImGuiWindowFlags_HorizontalScrollbar);
+            bool picked = false;
+            s32 pickedBone = -1;
+            drawBoneTree(*skeleton, -1, physics.boneIndex(part), mBoneFilter, picked, pickedBone);
+            ImGui::EndChild();
+            if (picked)
+            {
+                app().recordUndo();
+                ragdoll.assignBone(part, pickedBone);
+                app().markDirty();
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        else
+            ImGui::TextDisabled("No Animator/skeleton bound to this object.");
+        ImGui::EndPopup();
+    }
+
+    if (!resolved)
+    {
+        ImGui::Unindent(10.0f);
+        ImGui::PopID();
+        return;
+    }
+
+    ImGui::TextUnformatted("Parent");
+    ImGui::SameLine();
+    const Physics::RagdollPart currentParent = physics.parentOf(part);
+    const bool hasOverride = physics.parentOverride(part) != Physics::RagdollPart::Count;
+    std::string parentLabel = currentParent == Physics::RagdollPart::Count
+        ? std::string("(root)")
+        : std::string(ragdollPartLabel(currentParent));
+    if (hasOverride)
+        parentLabel += " (manual)";
+    if (ImGui::Button((parentLabel + "##select_ragdoll_parent").c_str(), ImVec2(-FLT_MIN, 0.0f)))
+    {
+        mRagdollParentPickTarget = static_cast<s32>(partIndex);
+        ImGui::OpenPopup("Select Ragdoll Parent");
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Which part's RigidBody this one is jointed to. Auto-derived from the "
+                         "skeleton's own bone hierarchy; only a genuine ancestor bone's part can "
+                         "be picked here by hand.");
+    if (mRagdollParentPickTarget == static_cast<s32>(partIndex) &&
+        ImGui::BeginPopup("Select Ragdoll Parent"))
+    {
+        if (ImGui::Selectable("(auto)", !hasOverride))
+        {
+            app().recordUndo();
+            ragdoll.setParentOverride(part, Physics::RagdollPart::Count);
+            app().markDirty();
+            ImGui::CloseCurrentPopup();
+        }
+        for (u32 j = 0; j < static_cast<u32>(Physics::RagdollPart::Count); ++j)
+        {
+            const auto candidate = static_cast<Physics::RagdollPart>(j);
+            if (candidate == part || !physics.resolved(candidate))
+                continue;
+            const bool isCurrent = hasOverride && physics.parentOverride(part) == candidate;
+            if (ImGui::Selectable(ragdollPartLabel(candidate), isCurrent))
+            {
+                app().recordUndo();
+                if (!ragdoll.setParentOverride(part, candidate))
+                    Log::warning("InspectorPanel: '%s' is not an ancestor of '%s' in this "
+                                "skeleton", ragdollPartLabel(candidate), ragdollPartLabel(part));
+                else
+                    app().markDirty();
+                ImGui::CloseCurrentPopup();
+            }
+        }
+        ImGui::EndPopup();
+    }
+
+    int shapeKindIndex = static_cast<int>(profile.shapeKind);
+    if (ImGui::Combo("Shape", &shapeKindIndex, kShapeKindNames, IM_ARRAYSIZE(kShapeKindNames)))
+    {
+        app().recordUndo();
+        profile.shapeKind = static_cast<Physics::Ragdoll::ShapeKind>(shapeKindIndex);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Collision/visual shape activate() builds this part's RigidBody with. "
+                         "Takes effect next Activate.");
+
+    if (ImGui::DragFloat("Size Scale", &profile.sizeScale, 0.01f, 0.1f, 3.0f, "%.2f"))
+        app().markDirty();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Scales the shape's own dimensions, derived from the bone segment's "
+                         "length - 1.0 keeps build()'s proportions.");
+
+    switch (profile.shapeKind)
+    {
+    case Physics::Ragdoll::ShapeKind::Box:
+        if (ImGui::DragFloat3("Box Half Extents", glm::value_ptr(profile.boxHalfExtents), 0.005f,
+                              0.01f, 2.0f, "%.3f"))
+            app().markDirty();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Reserved for a future fixed-size box override - today activate() "
+                             "still derives the box from Size Scale and the bone length.");
+        break;
+    case Physics::Ragdoll::ShapeKind::Sphere:
+        if (ImGui::DragFloat("Sphere Radius", &profile.sphereRadius, 0.002f, 0.005f, 1.0f, "%.3f"))
+            app().markDirty();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Reserved for a future fixed-size sphere override - today "
+                             "activate() still derives the radius from Size Scale and the bone "
+                             "length.");
+        break;
+    case Physics::Ragdoll::ShapeKind::Capsule:
+    default:
+        if (ImGui::DragFloat("Capsule Radius", &profile.capsuleRadius, 0.002f, 0.005f, 0.5f, "%.3f"))
+            app().markDirty();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Reserved for a future fixed-size capsule override - today "
+                             "activate() still derives the radius from Size Scale and the bone "
+                             "length.");
+        break;
+    }
+
+    if (ImGui::DragFloat3("Local Offset", glm::value_ptr(profile.localOffset), 0.002f, -1.0f, 1.0f,
+                         "%.3f"))
+        app().markDirty();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Shifts the shape away from the bone segment's midpoint, in the body's "
+                         "own frame (Y runs along the bone) - the viewport gizmo's Translate "
+                         "handle on this part edits the same value.");
+
+    glm::vec3 localEuler = glm::degrees(glm::eulerAngles(profile.localRotation));
+    if (ImGui::DragFloat3("Local Rotation", glm::value_ptr(localEuler), 0.5f, -180.0f, 180.0f,
+                         "%.1f deg"))
+    {
+        profile.localRotation = glm::normalize(glm::quat(glm::radians(localEuler)));
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Extra rotation on top of the bone segment's own orientation - the "
+                         "viewport gizmo's Rotate handle on this part edits the same value.");
+
+    ImGui::BeginDisabled();
+    f32 mass = profile.mass;
+    ImGui::DragFloat("Mass", &mass, 0.0f, 0.0f, 0.0f, "%.3f kg");
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Read-only: this part's fixed anatomical share (Winter, 2009) of the "
+                         "Ragdoll's own Total Mass, above - not this shape's volume, which is why "
+                         "a stylised model's own proportions never push a joint's two masses into "
+                         "a ratio the solver cannot converge on. Change Total Mass to scale every "
+                         "part together; the ten shares themselves are fixed.");
+
+    ImGui::BeginDisabled();
+    f32 density = profile.density;
+    ImGui::DragFloat("Implied Density", &density, 0.0f, 0.0f, 0.0f, "%.0f kg/m^3");
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Read-only: Mass divided by this part's current shape volume - not used "
+                         "for anything, only reported. Flesh-and-bone is roughly 1000 kg/m^3; a "
+                         "part reading far outside 200-3000 here means its Shape/Size Scale above "
+                         "disagrees with what its anatomical Mass expects (too small/large a "
+                         "collider for how heavy this part actually is), worth a second look even "
+                         "though the simulated mass itself stays correct either way.");
+
+    if (ragdollPartIsHinge(part))
+    {
+        ImGui::Separator();
+        ImGui::TextUnformatted("Hinge Limits");
+        f32 minAngleDeg = glm::degrees(profile.hingeMinAngle);
+        f32 maxAngleDeg = glm::degrees(profile.hingeMaxAngle);
+        bool changed = false;
+        if (ImGui::DragFloat("Min Angle", &minAngleDeg, 0.5f, -180.0f, 180.0f, "%.1f deg"))
+            changed = true;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("How far this joint (an elbow or knee) can bend past straight "
+                             "before the HingeJoint stops it.");
+        if (ImGui::DragFloat("Max Angle", &maxAngleDeg, 0.5f, -180.0f, 180.0f, "%.1f deg"))
+            changed = true;
+        if (changed)
+        {
+            profile.hingeMinAngle = glm::radians(glm::min(minAngleDeg, maxAngleDeg));
+            profile.hingeMaxAngle = glm::radians(glm::max(minAngleDeg, maxAngleDeg));
+            app().markDirty();
+        }
+    }
+    else if (ragdollPartIsConeTwist(part))
+    {
+        ImGui::Separator();
+        ImGui::TextUnformatted("Cone/Twist Limits");
+        f32 swingYDeg = glm::degrees(profile.swingLimitY);
+        f32 swingZDeg = glm::degrees(profile.swingLimitZ);
+        bool changed = false;
+        if (ImGui::DragFloat("Swing Half-Angle Y", &swingYDeg, 0.5f, 0.0f, 180.0f, "%.1f deg"))
+            changed = true;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Half-angle of the swing cone around the joint's Y axis - how far "
+                             "this limb can swing that way before the ConeTwistJoint stops it. "
+                             "180 is unlimited.");
+        if (ImGui::DragFloat("Swing Half-Angle Z", &swingZDeg, 0.5f, 0.0f, 180.0f, "%.1f deg"))
+            changed = true;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Half-angle of the swing cone around the joint's Z axis. Different "
+                             "from the Y half-angle, the cone is an ellipse rather than a circle - "
+                             "a shoulder swings further forward/back than side to side, for "
+                             "instance. 180 is unlimited.");
+        if (changed)
+        {
+            profile.swingLimitY = glm::radians(glm::clamp(swingYDeg, 0.0f, 180.0f));
+            profile.swingLimitZ = glm::radians(glm::clamp(swingZDeg, 0.0f, 180.0f));
+            app().markDirty();
+        }
+
+        f32 twistMinDeg = glm::degrees(profile.twistMinAngle);
+        f32 twistMaxDeg = glm::degrees(profile.twistMaxAngle);
+        bool twistChanged = false;
+        if (ImGui::DragFloat("Twist Min Angle", &twistMinDeg, 0.5f, -180.0f, 180.0f, "%.1f deg"))
+            twistChanged = true;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("How far this limb can rotate about its own long axis, negative "
+                             "direction, before the ConeTwistJoint stops it.");
+        if (ImGui::DragFloat("Twist Max Angle", &twistMaxDeg, 0.5f, -180.0f, 180.0f, "%.1f deg"))
+            twistChanged = true;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Same, positive direction.");
+        if (twistChanged)
+        {
+            profile.twistMinAngle = glm::radians(glm::min(twistMinDeg, twistMaxDeg));
+            profile.twistMaxAngle = glm::radians(glm::max(twistMinDeg, twistMaxDeg));
+            app().markDirty();
+        }
+    }
+
+    if (physics.active())
+    {
+        ImGui::Separator();
+        ImGui::TextUnformatted("Live (while simulating)");
+        const Physics::RigidBody* body = physics.body(part);
+        const f32 angularSpeed = body ? glm::length(body->angularVelocity()) : 0.0f;
+        // Not a hard cutoff, just where a settling ragdoll's own parts tend
+        // to sit once they've stopped fighting their joints - see the report
+        // this went in with (densities/iterations investigation) for what a
+        // climbing, never-decaying number here looks like instead.
+        constexpr f32 kSettledAngularSpeed = 2.0f;
+        ImVec4 speedColor = angularSpeed > kSettledAngularSpeed
+            ? ImVec4(1.0f, 0.45f, 0.3f, 1.0f)
+            : ImVec4(0.6f, 0.85f, 0.6f, 1.0f);
+        ImGui::TextColored(speedColor, "Angular Speed: %.2f rad/s", angularSpeed);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("|angularVelocity()| of this part's live RigidBody. Should decay "
+                             "toward zero as the ragdoll settles - a value that keeps climbing "
+                             "frame over frame, instead, is the solver diverging: check this "
+                             "part's Mass/Implied Density above and this joint's limits before "
+                             "raising iterations further.");
+    }
+
+    ImGui::Unindent(10.0f);
+    ImGui::PopID();
+}
+
+void InspectorPanel::drawSoftBodyComponent(SoftBody& softBody)
+{
+    static const char* const kPinModeNames[] = {"None", "TopRow", "Corners", "HeightThreshold",
+                                                "Anchors"};
+    static const char* const kBendTypeNames[] = {"None", "Distance", "Dihedral"};
+
+    ImGui::Indent(14.0f);
+
+    ImGui::TextWrapped("Drapes the owner's own MeshRenderer mesh with Position-Based-Dynamics "
+                      "cloth - a curtain, cape or tablecloth extracted to its own file (Mesh "
+                      "Tools' Extract to GameObject). Needs a file-backed mesh; a primitive or "
+                      "a mesh with no file has no CPU geometry to build particles from.");
+
+    f32 totalMass = softBody.totalMass();
+    if (ImGui::DragFloat("Total Mass", &totalMass, 0.05f, 0.001f, 1000.0f, "%.3f kg"))
+    {
+        softBody.setTotalMass(totalMass);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("TOTAL kilograms for the whole cloth, not per particle - a dense grid "
+                         "shares this out thin unless it is raised to match. Live: only "
+                         "redistributes mass, no Rebuild needed.");
+
+    f32 structuralCompliance = softBody.structuralCompliance();
+    if (ImGui::DragFloat("Structural Compliance", &structuralCompliance, 1.0e-7f, 0.0f, 1.0e-3f,
+                        "%.8f"))
+    {
+        softBody.setStructuralCompliance(structuralCompliance);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("How much the edges of the cloth stretch under load - lower is "
+                         "stiffer, 0 is inextensible. Needs Rebuild: compliance bakes into rest "
+                         "lengths measured from the cloth's CURRENT shape, so changing it live "
+                         "would re-baseline a drape already in progress instead of stiffening "
+                         "it.");
+
+    f32 bendCompliance = softBody.bendCompliance();
+    if (ImGui::DragFloat("Bend Compliance", &bendCompliance, 1.0e-6f, 0.0f, 1.0e-2f, "%.8f"))
+    {
+        softBody.setBendCompliance(bendCompliance);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("How much the cloth resists folding - lower is stiffer paper, higher "
+                         "is limp silk. Heavy fabric needs BOTH a higher Total Mass and a "
+                         "stiffer compliance: raising mass alone against a soft constraint only "
+                         "sags further. Needs Rebuild, same reason as Structural Compliance.");
+
+    int bendTypeIndex = static_cast<int>(softBody.bendType());
+    if (ImGui::Combo("Bend Type", &bendTypeIndex, kBendTypeNames, IM_ARRAYSIZE(kBendTypeNames)))
+    {
+        softBody.setBendType(static_cast<Physics::SoftBody::BendType>(bendTypeIndex));
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("None: no bend resistance, folds completely limp. Distance: a "
+                         "constraint across each shared edge's diagonal - approximate but stable "
+                         "in a crumpled pile. Dihedral: the true angle between triangles, folds "
+                         "more naturally but can trap in degenerate poses without self "
+                         "collision. Needs Rebuild.");
+
+    f32 damping = softBody.damping();
+    if (ImGui::DragFloat("Damping", &damping, 0.001f, 0.0f, 1.0f, "%.4f"))
+    {
+        softBody.setDamping(damping);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Fraction of velocity RETAINED per second (not per-frame, and not a "
+                         "0-1 dial on \"how much damping\") - 1 keeps all of it and never "
+                         "settles, lower settles faster. 0.9 still oscillates for seconds; the "
+                         "curtain default of 0.05 is what actually stops swinging instead of "
+                         "reading as permanent wind.");
+
+    f32 maxLinearVelocity = softBody.maxLinearVelocity();
+    if (ImGui::DragFloat("Max Linear Velocity", &maxLinearVelocity, 0.5f, 0.0f, 1000.0f, "%.1f"))
+    {
+        softBody.setMaxLinearVelocity(maxLinearVelocity);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Speed cap per particle, matching Jolt's soft-body safety limit - "
+                         "keeps a badly-configured cloth from launching itself into orbit.");
+
+    f32 collisionMargin = softBody.collisionMargin();
+    if (ImGui::DragFloat("Collision Margin", &collisionMargin, 0.001f, 0.0f, 1.0f, "%.4f"))
+    {
+        softBody.setCollisionMargin(collisionMargin);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Kept off a collider's surface by this much, so the cloth does not "
+                         "shimmer with its own thickness against whatever it rests on.");
+
+    glm::vec3 gravity = softBody.gravity();
+    if (ImGui::DragFloat3("Gravity", &gravity.x, 0.05f))
+    {
+        softBody.setGravity(gravity);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Acceleration applied to every free particle every substep.");
+
+    int substeps = static_cast<int>(softBody.substeps());
+    if (ImGui::DragInt("Substeps", &substeps, 1.0f, 1, 32))
+    {
+        softBody.setSubsteps(static_cast<u32>(substeps));
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("How many slices the fixed physics step is split into - each predicted, "
+                         "projected once and read back. More is stiffer and costlier, not more "
+                         "accurate the way iterating the same step would be.");
+
+    bool useLongRangeAttachments = softBody.useLongRangeAttachments();
+    if (ImGui::Checkbox("Long Range Attachments", &useLongRangeAttachments))
+    {
+        softBody.setUseLongRangeAttachments(useLongRangeAttachments);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("One extra constraint per free particle to the pinned particle "
+                         "nearest it, capping how far it can stretch from its anchor even under "
+                         "extreme stress - keeps a hanging cloth from rubber-banding. Needs "
+                         "Rebuild.");
+    if (useLongRangeAttachments)
+    {
+        f32 lraMultiplier = softBody.lraMultiplier();
+        if (ImGui::DragFloat("LRA Multiplier", &lraMultiplier, 0.005f, 1.0f, 2.0f, "%.3f"))
+        {
+            softBody.setLraMultiplier(lraMultiplier);
+            app().markDirty();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("How much slack the long-range attachment allows over the "
+                             "measured distance - 1 is none, higher lets it stretch further "
+                             "before the cap engages. Needs Rebuild.");
+    }
+
+    glm::vec3 wind = softBody.wind();
+    if (ImGui::DragFloat3("Wind", &wind.x, 0.05f))
+    {
+        softBody.setWind(wind);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("A constant force added on top of gravity every substep - live, no "
+                         "Rebuild needed, so a script can gust it during Play.");
+
+    bool collideWithWorld = softBody.collideWithWorld();
+    if (ImGui::Checkbox("Collide With World", &collideWithWorld))
+    {
+        softBody.setCollideWithWorld(collideWithWorld);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Whether particles test against the scene's rigid bodies - off drapes "
+                         "under gravity/wind alone and costs less.");
+
+    bool twoWayCoupling = softBody.twoWayCoupling();
+    if (ImGui::Checkbox("Two Way Coupling", &twoWayCoupling))
+    {
+        softBody.setTwoWayCoupling(twoWayCoupling);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Pushes back on any DYNAMIC body this cloth lands on, instead of only "
+                         "reading its velocity for friction - a heavy cloth dropped on a light "
+                         "crate moves it. Static and kinematic colliders are unaffected either "
+                         "way. Costs one effective-mass solve per particle-vs-dynamic-body "
+                         "contact per substep, plus one deferred velocity write per touched body "
+                         "per step - leave off for a decorative cloth over static geometry.");
+
+    bool useVolumeConstraint = softBody.useVolumeConstraint();
+    if (ImGui::Checkbox("Volume Constraint", &useVolumeConstraint))
+    {
+        softBody.setUseVolumeConstraint(useVolumeConstraint);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Holds the mesh's enclosed volume near a target instead of only its "
+                         "edges/bends - what turns a shell into a balloon or a rubber ball. Only "
+                         "takes effect on a CLOSED mesh (every edge shared by exactly two "
+                         "triangles); an open cloth refuses with a warning instead of gaining "
+                         "volume by accident. Needs Rebuild.");
+    if (useVolumeConstraint)
+    {
+        f32 volumeCompliance = softBody.volumeCompliance();
+        if (ImGui::DragFloat("Volume Compliance", &volumeCompliance, 1.0e-7f, 0.0f, 1.0e-3f,
+                            "%.8f"))
+        {
+            softBody.setVolumeCompliance(volumeCompliance);
+            app().markDirty();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("How much the enclosed volume is allowed to deviate under load - "
+                             "lower is stiffer, 0 holds it exactly. Needs Rebuild, same reason as "
+                             "Structural Compliance: baked against the CURRENT volume.");
+
+        f32 pressure = softBody.pressure();
+        if (ImGui::DragFloat("Pressure", &pressure, 0.01f, 0.0f, 5.0f, "%.3f"))
+        {
+            softBody.setPressure(pressure);
+            app().markDirty();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Multiplies the rest volume the constraint targets - 1 holds "
+                             "today's volume, above inflates like a balloon being filled, below "
+                             "collapses it inward. Live: no Rebuild needed.");
+
+        if (softBody.hasVolumeConstraint())
+            ImGui::Text("Volume: %.4f / %.4f", softBody.currentVolume(), softBody.restVolume());
+        else
+            ImGui::TextDisabled("Volume: inactive - mesh was not closed at the last Rebuild.");
+    }
+
+    int pinModeIndex = static_cast<int>(softBody.pinMode());
+    if (ImGui::Combo("Pin Mode", &pinModeIndex, kPinModeNames, IM_ARRAYSIZE(kPinModeNames)))
+    {
+        softBody.setPinMode(static_cast<SoftBody::PinMode>(pinModeIndex));
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("None: nothing held, the cloth falls freely. TopRow: every particle "
+                         "within Pin Epsilon of the highest point - a curtain rod. Corners: the "
+                         "four extreme XZ corners - a tablecloth. HeightThreshold: everything "
+                         "above Height Threshold. Anchors: children of this object named "
+                         "\"pin...\" each pin the nearest particle and pull it along every frame "
+                         "- a cloth hung between two markers that move. Needs Rebuild.");
+    if (softBody.pinMode() == SoftBody::PinMode::TopRow)
+    {
+        f32 pinEpsilon = softBody.pinEpsilon();
+        if (ImGui::DragFloat("Pin Epsilon", &pinEpsilon, 0.0001f, 0.0f, 1.0f, "%.5f"))
+        {
+            softBody.setPinEpsilon(pinEpsilon);
+            app().markDirty();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("How close to the highest particle's Y counts as \"the top row\". "
+                             "Needs Rebuild.");
+    }
+    if (softBody.pinMode() == SoftBody::PinMode::HeightThreshold)
+    {
+        f32 heightThreshold = softBody.heightThreshold();
+        if (ImGui::DragFloat("Height Threshold", &heightThreshold, 0.05f))
+        {
+            softBody.setHeightThreshold(heightThreshold);
+            app().markDirty();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("World Y above which a particle is pinned. Needs Rebuild.");
+    }
+
+    bool simulateInEditor = softBody.simulateInEditor();
+    if (ImGui::Checkbox("Simulate In Editor", &simulateInEditor))
+    {
+        softBody.setSimulateInEditor(simulateInEditor);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Drapes while the level is being placed too, not only in Play. Off by "
+                         "default: the editor's own frame does not step rigid-body physics "
+                         "either, and a cloth left simulating would drape once and then sit "
+                         "stale until Play.");
+
+    if (ImGui::Button("Rebuild", ImVec2(-FLT_MIN, 0.0f)))
+        softBody.rebuild();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Applies every compliance/pin/mass change above by re-baking rest "
+                         "lengths and pins from the cloth's CURRENT shape - the drape in "
+                         "progress keeps its pose, only the constraints change.");
+    if (ImGui::Button("Reset", ImVec2(-FLT_MIN, 0.0f)))
+        softBody.reset();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Puts the cloth back at its imported rest pose and rebuilds from "
+                         "there - use this to start the drape over, Rebuild to keep it going "
+                         "with new settings.");
+
+    ImGui::TextDisabled(softBody.valid() ? "Valid" : "Invalid: no file-backed mesh on this "
+                                                    "object's MeshRenderer.");
+    ImGui::Text("Particles: %u  Constraints: %u  Pinned: %u", softBody.particleCount(),
+               softBody.constraintCount(), softBody.pinnedCount());
+
+    ImGui::Unindent(14.0f);
+}
+
+void InspectorPanel::drawMorphRendererComponent(MorphRenderer& renderer)
+{
+    ImGui::Indent(14.0f);
+
+    ImGui::TextWrapped("Drives the owner's own MeshRenderer mesh from per-vertex (MD2/MD3-style) "
+                      "keyframes - one full position+normal set per frame instead of a skeleton. "
+                      "Keyframes are set by code (setKeyframes()) until the MD2/MD3 loaders "
+                      "exist; an empty set here means nothing has been loaded yet.");
+
+    const u32 frameCount = renderer.keyframes().frameCount();
+    const usize vertexCount = renderer.keyframes().vertexCount();
+    ImGui::Text("Frames: %u  Vertices: %zu  Tags: %zu", frameCount, vertexCount,
+               renderer.tags().names.size());
+    if (frameCount == 0)
+    {
+        ImGui::TextDisabled("No keyframes set - nothing to play or preview.");
+        ImGui::Unindent(14.0f);
+        return;
+    }
+
+    bool animationEnabled = renderer.animationEnabled();
+    if (ImGui::Checkbox("Animate", &animationEnabled))
+    {
+        renderer.setAnimationEnabled(animationEnabled);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Off freezes the current pose - the next Seek still moves it, but "
+                         "onUpdate() stops advancing the clip automatically. Same idea as "
+                         "SkinnedMeshInstance's own animation-enabled flag, for scrubbing without "
+                         "the next frame overwriting the drag.");
+
+    ImGui::TextUnformatted("Clips");
+    for (const auto& [name, clip] : renderer.animator().clips())
+    {
+        ImGui::PushID(name.c_str());
+        const bool isCurrent = renderer.animator().currentClip() == name;
+        if (ImGui::Selectable((name + (isCurrent ? " (playing)" : "")).c_str(), isCurrent))
+            renderer.play(name);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Frames %d-%d at %.1f fps, %s. Click to crossfade into this clip "
+                             "over 0.15s.",
+                             clip.first, clip.last, clip.fps, clip.loop ? "looping" : "one-shot");
+        ImGui::PopID();
+    }
+    if (renderer.animator().clips().empty())
+        ImGui::TextDisabled("No clips registered - add_clip() from script, or the MD3 "
+                            "animation.cfg once the loader exists.");
+
+    f32 time = renderer.animator().time();
+    if (ImGui::DragFloat("Scrub", &time, 0.01f, 0.0f, static_cast<f32>(frameCount), "%.2f s"))
+    {
+        renderer.seek(time);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Forces the current clip to this exact time, dropping any crossfade in "
+                         "progress - what a scrub bar wants, unlike letting playback keep "
+                         "advancing underneath the drag.");
+
+    if (ImGui::Button("Stop", ImVec2(-FLT_MIN, 0.0f)))
+        renderer.setAnimationEnabled(false);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Freezes playback at the current pose - same as unchecking Animate.");
+
+    ImGui::Unindent(14.0f);
+}
+
+void InspectorPanel::drawTagAttachmentComponent(TagAttachment& attachment)
+{
+    ImGui::Indent(14.0f);
+
+    MorphRenderer* renderer = attachment.renderer();
+    GameObject* rendererOwner = renderer ? renderer->owner() : nullptr;
+    ImGui::TextUnformatted("Morph Renderer");
+    ImGui::SameLine();
+    bool clearedRenderer = false;
+    GameObject* offered = drawObjectReferenceSlot("MorphRenderer", &attachment, rendererOwner,
+                                                  "(drag or pick a MorphRenderer object)",
+                                                  clearedRenderer);
+    if (offered)
+    {
+        if (MorphRenderer* offeredRenderer = offered->getComponent<MorphRenderer>())
+        {
+            app().recordUndo();
+            const std::string tag = attachment.tagName().empty() && !offeredRenderer->tags().names.empty()
+                                        ? offeredRenderer->tags().names[0]
+                                        : attachment.tagName();
+            attachment.bind(offeredRenderer, tag);
+            app().markDirty();
+        }
+        else
+            Log::warning("InspectorPanel: '%s' has no MorphRenderer component",
+                        offered->name().c_str());
+    }
+    if (clearedRenderer)
+    {
+        app().recordUndo();
+        attachment.unbind();
+        app().markDirty();
+        ImGui::Unindent(14.0f);
+        return;
+    }
+
+    if (!renderer || renderer->tags().names.empty())
+    {
+        ImGui::TextDisabled("Target has no tags yet.");
+        ImGui::Unindent(14.0f);
+        return;
+    }
+
+    const std::string& currentTag = attachment.tagName();
+    ImGui::TextUnformatted("Tag");
+    ImGui::SameLine();
+    if (ImGui::BeginCombo("##select_tag", currentTag.empty() ? "(none)" : currentTag.c_str()))
+    {
+        for (const std::string& name : renderer->tags().names)
+        {
+            const bool selected = name == currentTag;
+            if (ImGui::Selectable(name.c_str(), selected))
+            {
+                app().recordUndo();
+                attachment.bind(renderer, name);
+                app().markDirty();
+            }
+        }
+        ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Which named attachment point of the target's per-frame tag set this "
+                         "object rides - re-evaluated every frame from the target's currently "
+                         "blended pose.");
+
+    ImGui::Unindent(14.0f);
+}
+
+void InspectorPanel::drawFractureComponent(Fracture& fracture)
+{
+    ImGui::Indent(14.0f);
+
+    ImGui::TextWrapped("Pre-shatters the owner's own MeshRenderer mesh into convex Voronoi "
+                      "cells, then swaps the intact object for one physical piece per cell on "
+                      "Break. Needs a file-backed mesh; a primitive or a mesh with no file has "
+                      "no CPU geometry to shatter.");
+
+    int cellCount = static_cast<int>(fracture.cellCount());
+    if (ImGui::DragInt("Cell Count", &cellCount, 1.0f, 2, 200))
+    {
+        fracture.setCellCount(static_cast<u32>(cellCount));
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("How many Voronoi cells the mesh is cut into - more pieces cost more "
+                         "at Bake (one ConvexHullComputer pass per cell) and more RigidBody/"
+                         "MeshRenderer objects on Break. Needs Bake.");
+
+    int seed = static_cast<int>(fracture.seed());
+    if (ImGui::DragInt("Seed", &seed, 1.0f, 0, 1000000))
+    {
+        fracture.setSeed(static_cast<u32>(seed));
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Random seed for the cell sites - the same seed always bakes the same "
+                         "cells, so a level can rely on a specific fracture pattern. Needs Bake.");
+
+    f32 totalMass = fracture.totalMass();
+    if (ImGui::DragFloat("Total Mass", &totalMass, 0.1f, 0.001f, 10000.0f, "%.3f kg"))
+    {
+        fracture.setTotalMass(totalMass);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("TOTAL kilograms for every shard together, shared out by each shard's "
+                         "own volume - a large chunk masses more than a splinter from the same "
+                         "break. Applied when shards spawn; changing it after Break does not "
+                         "reach shards already flying.");
+
+    f32 impactImpulse = fracture.impactImpulse();
+    if (ImGui::DragFloat("Impact Impulse", &impactImpulse, 0.1f, 0.0f, 100.0f, "%.2f"))
+    {
+        fracture.setImpactImpulse(impactImpulse);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Speed (metres/second) every shard leaves at when Break() is called "
+                         "with no impact point of its own - radiating outward from the mesh's "
+                         "own centroid. Break At (script/gameplay) overrides this with its own "
+                         "impulse instead.");
+
+    f32 shardLifetime = fracture.shardLifetime();
+    if (ImGui::DragFloat("Shard Lifetime", &shardLifetime, 0.1f, 0.0f, 120.0f, "%.1f s"))
+    {
+        fracture.setShardLifetime(shardLifetime);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Seconds a shard survives before disposing itself (adds a SelfDestroy "
+                         "to every shard spawned by Break). 0 keeps every shard forever - only "
+                         "safe for a handful of pieces that will not pile up.");
+
+    bool shardsCollideEachOther = fracture.shardsCollideEachOther();
+    if (ImGui::Checkbox("Shards Collide With Each Other", &shardsCollideEachOther))
+    {
+        fracture.setShardsCollideEachOther(shardsCollideEachOther);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Off by default: every shard from the same Break shares a private "
+                         "collision group excluded from every other shard's mask, so a burst of "
+                         "debris does not spend the frame's narrowphase budget on pieces bouncing "
+                         "off each other. Still collides with the floor, walls and everything "
+                         "else. Applied when shards spawn.");
+
+    bool bakeOnFirstBreak = fracture.bakeOnFirstBreak();
+    if (ImGui::Checkbox("Bake On First Break", &bakeOnFirstBreak))
+    {
+        fracture.setBakeOnFirstBreak(bakeOnFirstBreak);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Runs Bake automatically the first time Break/Break At is called with "
+                         "nothing baked yet - convenient, but that first break pays the full "
+                         "ConvexHullComputer cost right there instead of at a chosen moment. "
+                         "Bake ahead of time (this button, or in a loading step) to avoid the "
+                         "spike during gameplay.");
+
+    if (ImGui::Button("Bake", ImVec2(-FLT_MIN, 0.0f)))
+        fracture.bake();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Runs VoronoiShatter once against Cell Count/Seed and stores the "
+                         "resulting shards - the expensive step. Safe to call again: replaces "
+                         "whatever was baked before. Has no effect once this object has already "
+                         "broken.");
+
+    ImGui::BeginDisabled(fracture.broken());
+    if (ImGui::Button("Break", ImVec2(-FLT_MIN, 0.0f)))
+        fracture.doBreak();
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Hides this object and spawns one physical GameObject per baked shard, "
+                         "radiating outward from the mesh's own centroid at Impact Impulse. Bakes "
+                         "first if Bake On First Break is set and nothing is baked yet.");
+
+    ImGui::TextDisabled(fracture.baked() ? "Baked" : "Not baked");
+    ImGui::SameLine();
+    ImGui::TextDisabled(fracture.broken() ? "- Broken" : "- Intact");
+    ImGui::Text("Shards: %u", fracture.shardCount());
 
     ImGui::Unindent(14.0f);
 }

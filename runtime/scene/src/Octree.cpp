@@ -405,18 +405,25 @@ void TriangleOctree::collect(const AABB& region, std::vector<u32>& out) const
     collectInternal(0, region, out);
 }
 
-void TriangleOctree::raycastNode(u32 nodeIndex, const Ray& ray, RayHit& best, bool& hit) const
+void TriangleOctree::raycastNode(u32 nodeIndex, const Ray& ray, f32& bestT, RayHit& best,
+                                 bool& hit) const
 {
     const Node& node = mNodes[nodeIndex];
     f32 nodeT = 0.0f;
-    if (!ray.intersects(node.bounds, nodeT))
+    // Pruned by distance, not just by overlap: a box whose own entry point is
+    // already past the current nearest hit cannot contain anything closer,
+    // so its triangles and every child under it are skipped without being
+    // visited at all - the same role bestT plays threaded through
+    // sweepNode(), just also checked here at the node level rather than only
+    // used to bound the per-triangle test.
+    if (!ray.intersects(node.bounds, nodeT) || nodeT > bestT)
         return;
 
     for (u32 triIndex : node.triangles)
     {
         const Triangle& tri = mTriangles[triIndex];
         f32 t = 0.0f;
-        if (ray.intersects(tri.v0, tri.v1, tri.v2, t) && (!hit || t < best.t))
+        if (ray.intersects(tri.v0, tri.v1, tri.v2, t) && t <= bestT && (!hit || t < best.t))
         {
             best.t = t;
             best.point = ray.at(t);
@@ -424,21 +431,28 @@ void TriangleOctree::raycastNode(u32 nodeIndex, const Ray& ray, RayHit& best, bo
             best.source = tri.source;
             best.triangle = tri.index;
             hit = true;
+            bestT = t;
         }
     }
 
     for (u32 i = 0; i < 8; ++i)
         if (node.children[i] != kNoNode)
-            raycastNode(node.children[i], ray, best, hit);
+            raycastNode(node.children[i], ray, bestT, best, hit);
 }
 
 bool TriangleOctree::raycast(const Ray& ray, RayHit& out) const
 {
+    return raycast(ray, std::numeric_limits<f32>::max(), out);
+}
+
+bool TriangleOctree::raycast(const Ray& ray, f32 maxDistance, RayHit& out) const
+{
     if (mNodes.empty())
         return false;
     bool hit = false;
+    f32 bestT = maxDistance;
     RayHit best;
-    raycastNode(0, ray, best, hit);
+    raycastNode(0, ray, bestT, best, hit);
     if (hit)
         out = best;
     return hit;

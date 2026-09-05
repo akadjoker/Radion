@@ -20,12 +20,14 @@
 #include "ObstacleComponent.h"
 #include "PostProcess.h"
 #include "NavMeshSurface.h"
+#include "RagdollComponent.h"
 #include "Road.h"
 #include "Waypoints.h"
 #include "Scene.h"
 #include "Terrain.h"
 
 #include "collision/CollisionShape.h"
+#include "collision/Narrowphase.h"
 #include "dynamics/RigidBody.h"
 
 #include <IconsMaterialDesignIcons.h>
@@ -47,6 +49,36 @@ glm::vec3 orbitForward(f32 yaw, f32 pitch)
 {
     return glm::vec3(glm::sin(yaw) * glm::cos(pitch), glm::sin(pitch),
                      -glm::cos(yaw) * glm::cos(pitch));
+}
+
+// Nearest ragdoll part shape `ray` meets, tested against every resolved
+// part's current placement (previewPart() - the live RigidBody once
+// active(), otherwise the same placement activate() would compute from
+// this frame's pose). Physics::Narrowphase::raycast() already does the
+// per-shape math; this only picks the closest of the ten results. False
+// (outPart left at -1) when the ray misses every part.
+bool raycastRagdollPart(const Ray& ray, Radion::Ragdoll& ragdollComponent, Animator& animator,
+                        const glm::mat4& ownerWorld, s32& outPart)
+{
+    outPart = -1;
+    f32 closest = std::numeric_limits<f32>::max();
+    for (u32 i = 0; i < static_cast<u32>(Physics::RagdollPart::Count); ++i)
+    {
+        const auto part = static_cast<Physics::RagdollPart>(i);
+        Physics::Ragdoll::PartPlacement placement;
+        if (!ragdollComponent.physics().previewPart(part, animator.globalPose(), ownerWorld, placement))
+            continue;
+        Physics::ShapeRayHit hit;
+        if (!Physics::Narrowphase::raycast(*placement.shape, placement.transform, ray,
+                                           std::numeric_limits<f32>::max(), hit))
+            continue;
+        if (hit.distance < closest)
+        {
+            closest = hit.distance;
+            outPart = static_cast<s32>(i);
+        }
+    }
+    return outPart >= 0;
 }
 
 } // namespace
@@ -537,14 +569,14 @@ void ViewportPanel::selectSubmeshesInRect(GameObject& object, const glm::vec2& m
     }
 }
 
-void ViewportPanel::drawTransformGizmo(const glm::vec2& imageMin, const glm::vec2& imageSize)
+bool ViewportPanel::drawTransformGizmo(const glm::vec2& imageMin, const glm::vec2& imageSize)
 {
     if (mTool < 2 || mTool > 4)
-        return;
+        return false;
 
     GameObject* selected = app().selection().resolve(app().scene());
     if (!selected)
-        return;
+        return false;
 
     ImGuizmo::SetOrthographic(!mPerspective);
     ImGuizmo::SetDrawlist();
@@ -571,7 +603,7 @@ void ViewportPanel::drawTransformGizmo(const glm::vec2& imageMin, const glm::vec
         if (!ImGuizmo::IsUsing())
         {
             mGizmoDragging = false;
-            return;
+            return true;
         }
         if (!mGizmoDragging)
         {
@@ -585,7 +617,7 @@ void ViewportPanel::drawTransformGizmo(const glm::vec2& imageMin, const glm::vec
             glm::vec3(glm::inverse(selected->globalTransform()) * glm::vec4(world, 1.0f));
         waypoints->setPointPosition(index, local);
         app().markDirty();
-        return;
+        return true;
     }
 
     glm::mat4 transform = selected->globalTransform();
@@ -599,7 +631,7 @@ void ViewportPanel::drawTransformGizmo(const glm::vec2& imageMin, const glm::vec
     if (!ImGuizmo::IsUsing())
     {
         mGizmoDragging = false;
-        return;
+        return true;
     }
 
     if (!mGizmoDragging)
@@ -612,7 +644,7 @@ void ViewportPanel::drawTransformGizmo(const glm::vec2& imageMin, const glm::vec
     glm::vec4 perspective;
     glm::quat rotation;
     if (!glm::decompose(transform, scale, rotation, translation, skew, perspective))
-        return;
+        return true;
 
     if (operation == ImGuizmo::TRANSLATE)
         selected->setGlobalPosition(translation);
@@ -629,6 +661,7 @@ void ViewportPanel::drawTransformGizmo(const glm::vec2& imageMin, const glm::vec
         selected->setScale(scale / glm::max(parentScale, glm::vec3(0.0001f)));
     }
     app().markDirty();
+    return true;
 }
 
 // FK bone (rotate, local to its parent) or IK chain target (translate,
@@ -638,18 +671,18 @@ void ViewportPanel::drawTransformGizmo(const glm::vec2& imageMin, const glm::vec
 // a bound, pose-edit-mode Animator - a stale target from a since-deselected
 // object draws nothing rather than a gizmo pointed at whatever is selected
 // now.
-void ViewportPanel::drawBonePoseGizmo(const glm::vec2& imageMin, const glm::vec2& imageSize)
+bool ViewportPanel::drawBonePoseGizmo(const glm::vec2& imageMin, const glm::vec2& imageSize)
 {
     const EditorApplication::AnimationPoseTarget& target = app().animationPoseTarget();
     GameObject* selected = app().selection().resolve(app().scene());
     if (!selected)
-        return;
+        return false;
     Animator* animator = selected->getComponent<Animator>();
     if (!animator || !animator->poseEditMode())
-        return;
+        return false;
     const Skeleton* skeleton = animator->skeleton();
     if (!skeleton)
-        return;
+        return false;
 
     ImGuizmo::SetOrthographic(!mPerspective);
     ImGuizmo::SetDrawlist();
@@ -664,7 +697,7 @@ void ViewportPanel::drawBonePoseGizmo(const glm::vec2& imageMin, const glm::vec2
         ImGuizmo::Manipulate(glm::value_ptr(mEditorView), glm::value_ptr(mEditorProjection),
                              ImGuizmo::ROTATE, ImGuizmo::LOCAL, glm::value_ptr(world));
         if (!ImGuizmo::IsUsing())
-            return;
+            return true;
 
         const s32 parent = skeleton->bone(bone).parent;
         const glm::mat4 parentWorld =
@@ -676,7 +709,7 @@ void ViewportPanel::drawBonePoseGizmo(const glm::vec2& imageMin, const glm::vec2
         glm::vec4 perspective;
         glm::quat rotation;
         if (!glm::decompose(local, scale, rotation, translation, skew, perspective))
-            return;
+            return true;
 
         LocalPose pose = animator->localPose()[bone];
         pose.rotation = glm::normalize(rotation);
@@ -686,16 +719,76 @@ void ViewportPanel::drawBonePoseGizmo(const glm::vec2& imageMin, const glm::vec2
     {
         IKChain* chain = animator->ikChain(static_cast<u32>(target.ikChain));
         if (!chain)
-            return;
+            return true;
         glm::mat4 world = glm::translate(glm::mat4(1.0f), chain->target);
 
         ImGuizmo::Manipulate(glm::value_ptr(mEditorView), glm::value_ptr(mEditorProjection),
                              ImGuizmo::TRANSLATE, ImGuizmo::WORLD, glm::value_ptr(world));
         if (!ImGuizmo::IsUsing())
-            return;
+            return true;
 
         chain->target = glm::vec3(world[3]);
     }
+    return true;
+}
+
+bool ViewportPanel::drawRagdollPartGizmo(const glm::vec2& imageMin, const glm::vec2& imageSize)
+{
+    const s32 targetPart = app().ragdollPartTarget().part;
+    if (targetPart < 0 || (mTool != 2 && mTool != 3))
+        return false;
+
+    GameObject* selected = app().selection().resolve(app().scene());
+    if (!selected)
+        return false;
+    Radion::Ragdoll* ragdollComponent = selected->getComponent<Radion::Ragdoll>();
+    Animator* animator = selected->getComponent<Animator>();
+    if (!ragdollComponent || !animator || ragdollComponent->active())
+        return false;
+
+    const auto part = static_cast<Physics::RagdollPart>(targetPart);
+    Physics::Ragdoll::PartPlacement placement;
+    if (!ragdollComponent->physics().previewPart(part, animator->globalPose(),
+                                                 selected->globalTransform(), placement))
+        return false;
+
+    ImGuizmo::SetOrthographic(!mPerspective);
+    ImGuizmo::SetDrawlist();
+    ImGuizmo::SetRect(imageMin.x, imageMin.y, imageSize.x, imageSize.y);
+
+    const ImGuizmo::OPERATION operation = mTool == 2 ? ImGuizmo::TRANSLATE : ImGuizmo::ROTATE;
+    glm::mat4 world = placement.transform;
+    ImGuizmo::Manipulate(glm::value_ptr(mEditorView), glm::value_ptr(mEditorProjection), operation,
+                         ImGuizmo::LOCAL, glm::value_ptr(world));
+    if (!ImGuizmo::IsUsing())
+    {
+        mGizmoDragging = false;
+        return true;
+    }
+    if (!mGizmoDragging)
+    {
+        mGizmoDragging = true;
+        app().recordUndo();
+    }
+
+    // world is segmentTransform with the profile's own localOffset/
+    // localRotation applied (computePlacement(), Ragdoll.cpp) - undo exactly
+    // that composition to read the new pair straight back out of whatever
+    // the gizmo just dragged it to.
+    const glm::mat4 local = glm::inverse(placement.segmentTransform) * world;
+    glm::vec3 translation, scale, skew;
+    glm::vec4 perspective;
+    glm::quat rotation;
+    if (!glm::decompose(local, scale, rotation, translation, skew, perspective))
+        return true;
+
+    Physics::Ragdoll::PartProfile& profile = ragdollComponent->physics().profile(part);
+    if (operation == ImGuizmo::TRANSLATE)
+        profile.localOffset = translation;
+    else
+        profile.localRotation = glm::normalize(rotation);
+    app().markDirty();
+    return true;
 }
 
 void ViewportPanel::drawPrefabEditorBar()
@@ -1099,6 +1192,27 @@ void ViewportPanel::onImGui()
         }
         if (Obstacle* obstacle = selected->getComponent<Obstacle>())
             Scene::debugDrawObstacleShape(*obstacle, Color(200, 80, 220, 255));
+        if (Radion::Ragdoll* ragdollComponent = selected->getComponent<Radion::Ragdoll>())
+        {
+            Animator* animator = selected->getComponent<Animator>();
+            if (animator)
+            {
+                const s32 pickedPart = app().ragdollPartTarget().part;
+                for (u32 i = 0; i < static_cast<u32>(Physics::RagdollPart::Count); ++i)
+                {
+                    const auto part = static_cast<Physics::RagdollPart>(i);
+                    Physics::Ragdoll::PartPlacement placement;
+                    if (!ragdollComponent->physics().previewPart(part, animator->globalPose(),
+                                                                 selected->globalTransform(),
+                                                                 placement))
+                        continue;
+                    const Color color = static_cast<s32>(i) == pickedPart
+                        ? Color(255, 210, 60, 255)
+                        : Color(90, 170, 230, 160);
+                    placement.shape->debugDraw(placement.transform, color);
+                }
+            }
+        }
     }
     const f32 cursorRadius = glm::max(0.1f, mOrbitDistance * 0.025f);
     const glm::vec3 forward(glm::sin(mOrbitYaw) * glm::cos(mOrbitPitch), glm::sin(mOrbitPitch),
@@ -1206,10 +1320,11 @@ void ViewportPanel::onImGui()
         }
 
         ImGui::SetCursorScreenPos(imageMin);
-        if (app().animationPoseTarget().active)
-            drawBonePoseGizmo(glm::vec2(imageMin.x, imageMin.y), glm::vec2(size.x, size.y));
-        else
-            drawTransformGizmo(glm::vec2(imageMin.x, imageMin.y), glm::vec2(size.x, size.y));
+        const bool gizmoManipulated = app().animationPoseTarget().active
+            ? drawBonePoseGizmo(glm::vec2(imageMin.x, imageMin.y), glm::vec2(size.x, size.y))
+            : app().ragdollPartTarget().part >= 0
+                ? drawRagdollPartGizmo(glm::vec2(imageMin.x, imageMin.y), glm::vec2(size.x, size.y))
+                : drawTransformGizmo(glm::vec2(imageMin.x, imageMin.y), glm::vec2(size.x, size.y));
 
         // ImGuizmo's own CanActivate() (ImGuizmo.cpp) refuses to start a
         // drag whenever ImGui::IsAnyItemHovered() is true - and that check
@@ -1222,7 +1337,15 @@ void ViewportPanel::onImGui()
         // while the gizmo wants that same pixel - skip it entirely
         // (Dummy() reserves the identical layout space with no interaction)
         // whenever IsOver()/IsUsing() says the gizmo owns this hover.
-        const bool gizmoWantsInput = ImGuizmo::IsOver() || ImGuizmo::IsUsing();
+        //
+        // Both only mean anything on a frame Manipulate() actually ran:
+        // ImGuizmo keeps no "not drawn this frame" flag of its own, so on
+        // every other frame (Select/Cursor/Pick Surface tool, or nothing
+        // selected) they still report the gizmo's last real screen position -
+        // a stale hit test against geometry that may not even be drawn any
+        // more. gizmoManipulated is what tells the two apart.
+        const bool gizmoWantsInput =
+            gizmoManipulated && (ImGuizmo::IsOver() || ImGuizmo::IsUsing());
         ImGui::SetCursorScreenPos(imageMin);
         ImGui::PushID("viewport.image.input");
         bool imageHovered = false;
@@ -1322,8 +1445,8 @@ void ViewportPanel::onImGui()
             mNavigationGizmoActive = false;
         bool terrainPainted = false;
         if (live && selectedTerrain && (mTerrainPaintActive || mTerrainDeformActive) && imageHovered &&
-            !navigationClicked && !mPointerNavigationActive && !ImGuizmo::IsOver() &&
-            !ImGuizmo::IsUsing() && !ImGui::GetIO().WantCaptureMouse)
+            !navigationClicked && !mPointerNavigationActive && !gizmoWantsInput &&
+            !ImGui::GetIO().WantCaptureMouse)
         {
             const f32 ndcX = (mouse.x - imageMin.x) / size.x * 2.0f - 1.0f;
             const f32 ndcY = 1.0f - (mouse.y - imageMin.y) / size.y * 2.0f;
@@ -1406,8 +1529,7 @@ void ViewportPanel::onImGui()
         // Cursor tool) and the gizmo dragging the object both already claim
         // left-click for their own thing, so this only fires when neither
         // does - same guard clickToPlaceCursor's own block already used.
-        const bool clickToSelect =
-            (mTool == 0 || mTool == 5) && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing();
+        const bool clickToSelect = (mTool == 0 || mTool == 5) && !gizmoWantsInput;
         // Rubber band: starts on a plain left-press with the Select tool and
         // only becomes a box once the mouse has actually travelled, so an
         // ordinary click still picks a single object through the path below.
@@ -1507,6 +1629,32 @@ void ViewportPanel::onImGui()
 
             if (clickToSelect)
             {
+                // A ragdoll's own parts take the click before anything else
+                // considers it: the currently selected object already IS the
+                // ragdoll being authored, so a click on one of its shapes
+                // refines that selection down to the part instead of
+                // re-picking whatever mesh is under the cursor (which, for a
+                // limb swung away from the animated mesh, may not even be
+                // this object any more).
+                if (GameObject* selectedForRagdoll = app().selection().resolve(app().scene()))
+                {
+                    Radion::Ragdoll* ragdollComponent = selectedForRagdoll->getComponent<Radion::Ragdoll>();
+                    Animator* ragdollAnimator = selectedForRagdoll->getComponent<Animator>();
+                    if (ragdollComponent && ragdollAnimator)
+                    {
+                        Ray ragdollRay;
+                        ragdollRay.origin = glm::vec3(nearPoint);
+                        ragdollRay.direction = direction;
+                        s32 pickedPart = -1;
+                        if (raycastRagdollPart(ragdollRay, *ragdollComponent, *ragdollAnimator,
+                                              selectedForRagdoll->globalTransform(), pickedPart))
+                        {
+                            app().ragdollPartTarget().part = pickedPart;
+                            return;
+                        }
+                    }
+                }
+
                 // The depth buffer already knows exactly what's under the
                 // cursor - reading it back and looking up which object's box
                 // contains that point beats a ray-vs-AABB test on meshes

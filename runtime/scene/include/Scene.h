@@ -23,6 +23,7 @@
 #include "RenderList.h"
 #include "Road.h"
 #include "SceneBVH.h"
+#include "TagAttachment.h"
 #include "Terrain.h"
 #include "collision/Broadphase.h"
 #include "dynamics/ContactSolver.h"
@@ -48,10 +49,15 @@ namespace Radion
 {
 
 class Agent;
+class BoxCollider;
+class CapsuleCollider;
 class Color;
 class Engine;
+class MeshCollider;
 class NavMeshSurface;
 class Obstacle;
+class PlaneCollider;
+class SphereCollider;
 class Waypoints;
 
 // Implements ShadowCasterSource (RenderList.h) so a render/ technique -
@@ -191,6 +197,19 @@ public:
     }
     void clearPhysics();
 
+    // Called by a BoxCollider/SphereCollider/CapsuleCollider/PlaneCollider/
+    // MeshCollider whenever it is added, removed, or one of its own
+    // parameters changes. Walks up from `colliderOwner` for the nearest
+    // GameObject that already carries a RigidBody and rebuilds its compound
+    // shape; with none found, `colliderOwner` becomes a static collision
+    // body of its own - created the moment it needs one and destroyed the
+    // moment its last collider goes, exactly like Unity's implicit static
+    // collider. Never creates one where a real RigidBody already exists.
+    // `removing` is still linked in `colliderOwner`'s own component list
+    // when this fires from GameObject::removeComponent() (unlinking happens
+    // after Scene hears about it) and must be left out of the rebuild.
+    void notifyColliderShapeChanged(GameObject& colliderOwner, Component* removing = nullptr);
+
     void addJoint(Physics::Joint* joint);
     void removeJoint(Physics::Joint* joint);
     usize jointCount() const
@@ -299,7 +318,34 @@ public:
     {
         return mFixedStep;
     }
+    // Authors the scene's own solver settings - what a scene file, the
+    // editor, or any other caller means by "how this scene solves". Kept
+    // separate from whatever a raised iteration request below adds on top,
+    // so this always reads back the value this scene was actually asked for.
     void setSolverSettings(const Physics::ContactSolverSettings& settings);
+    const Physics::ContactSolverSettings& solverSettings() const
+    {
+        return mBaseSolverSettings;
+    }
+
+    // A jointed chain (a ragdoll, say) can need more velocity/position
+    // iterations than this scene's own solver settings ask for, without that
+    // becoming every other scene's cost: this raises the solver's EFFECTIVE
+    // iteration counts to at least `velocityIterations`/`positionIterations`
+    // - never below what setSolverSettings() itself already asked for, and
+    // never lower than another live request already raised it to - and
+    // returns a token identifying this one raise. Release it (below) once
+    // whatever asked for it is gone; the effective counts drop back to
+    // whatever the next-highest live request needs, or to the scene's own
+    // setSolverSettings() value with none left. Iterations only: baumgarte/
+    // slop/restitutionThreshold stay whatever setSolverSettings() last set,
+    // no requester touches those. Token 0 is never issued, so a caller can
+    // use it as "no request pending" without a separate bool.
+    u32 requestSolverIterations(u32 velocityIterations, u32 positionIterations);
+    // No-op for token 0 or one already released. Safe to call from a
+    // destructor - it touches no GameObject, only mContactSolver.
+    void releaseSolverIterations(u32 token);
+
     void setContactEventCallback(Physics::ContactEventCallback callback, void* userData);
     void setPhysicsStepCallback(Physics::PhysicsStepCallback callback, void* userData);
     void setContactPersistence(u32 steps);
@@ -809,6 +855,7 @@ private:
     bool mComponentListsDirty = false;
     std::vector<Animator*> mAnimators;
     std::vector<BoneAttachment*> mBoneAttachments;
+    std::vector<TagAttachment*> mTagAttachments;
     std::vector<Camera*> mCameras;
     std::vector<Light*> mLights;
     std::vector<ReflectionProbe*> mReflectionProbes;
@@ -847,8 +894,23 @@ private:
     void propagateSleep();
     void solveBulletSweeps();
     void dispatchContactEvents();
+    // Re-runs notifyColliderShapeChanged() for every GameObject a collider
+    // change touched while mPhysicsStepping was true - rebuilding a body's
+    // shape mid-step would mutate what broadphase/narrowphase are reading
+    // this same step, the same hazard addBody()/removeBody() already refuse
+    // on. Drained right after the flag drops, alongside dispatchContactEvents().
+    void drainColliderShapeQueue();
+    // Recomputes mContactSolver's settings as mBaseSolverSettings with
+    // velocity/positionIterations maxed against every live entry in
+    // mSolverIterationRequests - called after every change to either.
+    void applySolverIterations();
 
     std::vector<Physics::RigidBody*> mRigidBodies;
+    // Object ids, not pointers or Components: the object (or the collider
+    // that triggered this) can be destroyed before the queue drains, and a
+    // stale id is then dropped rather than dereferenced. See
+    // mDynamicBoundsDirty for the same reasoning.
+    std::vector<u64> mColliderShapeDirty;
     bool mPhysicsStepping = false;
     bool mDispatchingContactEvents = false;
     u32 mNextBodyKey = 1;
@@ -870,6 +932,20 @@ private:
     std::vector<u8> mIslandAwake;
     std::vector<BulletSweep> mBulletSweeps;
     Physics::ContactSolver mContactSolver;
+    // What setSolverSettings() itself last authored - the scene's own
+    // baseline, unaffected by any requestSolverIterations() raise. mContactSolver
+    // is always given this with velocity/positionIterations maxed against
+    // mSolverIterationRequests (applySolverIterations() in the .cpp), never
+    // this struct directly.
+    Physics::ContactSolverSettings mBaseSolverSettings;
+    struct SolverIterationRequest
+    {
+        u32 token = 0;
+        u32 velocityIterations = 0;
+        u32 positionIterations = 0;
+    };
+    std::vector<SolverIterationRequest> mSolverIterationRequests;
+    u32 mNextSolverIterationToken = 1;
     glm::vec3 mGravity{0.0f, -9.81f, 0.0f};
     f32 mFixedStep = 1.0f / 120.0f;
     f32 mPhysicsAccumulator = 0.0f;

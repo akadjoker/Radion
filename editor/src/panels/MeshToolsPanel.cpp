@@ -13,10 +13,12 @@
 #include "Scene.h"
 
 #include <IconsMaterialDesignIcons.h>
+#include <algorithm>
 #include <filesystem>
 #include <glm/gtc/quaternion.hpp>
 #include <imgui.h>
 #include <limits>
+#include <unordered_map>
 
 namespace Radion
 {
@@ -35,6 +37,123 @@ std::string saveStartDirectory(EditorApplication& app)
 {
     const std::string& last = app.settings().lastSaveDirectory;
     return last.empty() ? std::string(RADION_ASSET_DIR) : last;
+}
+
+// Copies one old vertex into `out`, appending it and returning its new
+// index - or the index already assigned to it, for a vertex two chosen
+// submeshes both reference (a shared edge between them). Every attribute
+// array present on `source` is copied so nothing - skin weights included -
+// silently reverts to a default on the extracted piece.
+u32 remapVertex(const MeshData& source, MeshData& out, u32 oldIndex,
+                std::unordered_map<u32, u32>& remap)
+{
+    const auto existing = remap.find(oldIndex);
+    if (existing != remap.end())
+        return existing->second;
+
+    const u32 newIndex = static_cast<u32>(out.positions.size());
+    out.positions.push_back(source.positions[oldIndex]);
+    if (!source.normals.empty())
+        out.normals.push_back(source.normals[oldIndex]);
+    if (!source.tangents.empty())
+        out.tangents.push_back(source.tangents[oldIndex]);
+    if (!source.uvs.empty())
+        out.uvs.push_back(source.uvs[oldIndex]);
+    if (!source.uvs2.empty())
+        out.uvs2.push_back(source.uvs2[oldIndex]);
+    if (!source.colors.empty())
+        out.colors.push_back(source.colors[oldIndex]);
+    if (!source.skin.empty())
+        out.skin.push_back(source.skin[oldIndex]);
+    remap[oldIndex] = newIndex;
+    return newIndex;
+}
+
+// Builds a standalone MeshData holding only the geometry the chosen
+// submeshes reference, reindexed from zero and left in the source mesh's own
+// local space (the caller places the new object at the source's transform,
+// not this). `weld` folds every submesh into one, under `materials[0]`;
+// otherwise each keeps its own submesh entry and its material is copied
+// across (not just referenced), remapped to a fresh, compact slot list.
+MeshData extractSubmeshes(const MeshData& source, const std::vector<u32>& submeshIndices,
+                          const std::vector<Material>& renderedMaterials, bool weld)
+{
+    MeshData out;
+    std::unordered_map<u32, u32> vertexRemap;
+    std::unordered_map<u32, u32> slotRemap;
+
+    for (u32 submeshIndex : submeshIndices)
+    {
+        const SubMesh& submesh = source.submeshes[submeshIndex];
+        u32 targetSlot = 0;
+        if (!weld)
+        {
+            const auto existingSlot = slotRemap.find(submesh.materialSlot);
+            if (existingSlot != slotRemap.end())
+                targetSlot = existingSlot->second;
+            else
+            {
+                targetSlot = static_cast<u32>(out.materials.size());
+                out.materials.push_back(submesh.materialSlot < renderedMaterials.size()
+                                            ? renderedMaterials[submesh.materialSlot]
+                                            : Material());
+                slotRemap[submesh.materialSlot] = targetSlot;
+            }
+        }
+
+        const u32 newIndexOffset = static_cast<u32>(out.indices.size());
+        const usize end = glm::min<usize>(submesh.indexOffset + submesh.indexCount,
+                                          source.indices.size());
+        for (usize i = submesh.indexOffset; i < end; ++i)
+            out.indices.push_back(remapVertex(source, out, source.indices[i], vertexRemap));
+
+        if (!weld)
+        {
+            SubMesh newSubmesh;
+            newSubmesh.indexOffset = newIndexOffset;
+            newSubmesh.indexCount = static_cast<u32>(out.indices.size()) - newIndexOffset;
+            newSubmesh.materialSlot = targetSlot;
+            newSubmesh.lightmapPage = submesh.lightmapPage;
+            out.submeshes.push_back(newSubmesh);
+        }
+    }
+
+    if (weld)
+    {
+        SubMesh single;
+        single.indexOffset = 0;
+        single.indexCount = static_cast<u32>(out.indices.size());
+        single.materialSlot = 0;
+        const u32 firstSlot = source.submeshes[submeshIndices.front()].materialSlot;
+        out.materials.push_back(firstSlot < renderedMaterials.size() ? renderedMaterials[firstSlot]
+                                                                     : Material());
+        out.submeshes.push_back(single);
+    }
+
+    return out;
+}
+
+std::string defaultExtractName(const std::string& sourceName, const std::vector<u32>& indices)
+{
+    if (indices.size() == 1)
+        return sourceName + "_" + std::to_string(indices.front());
+    return sourceName + "_extract";
+}
+
+// "curtain.rmesh" -> "curtain_1.rmesh" -> "curtain_2.rmesh", the same
+// numeric-suffix convention nextIncrementedName() gives object names, so a
+// second extract from the same source never overwrites the first one's file.
+std::string uniqueMeshFilePath(const std::string& directory, const std::string& baseName)
+{
+    std::filesystem::path candidate = std::filesystem::path(directory) / (baseName + ".rmesh");
+    u32 suffix = 1;
+    while (std::filesystem::exists(candidate))
+    {
+        candidate = std::filesystem::path(directory) /
+                    (baseName + "_" + std::to_string(suffix) + ".rmesh");
+        ++suffix;
+    }
+    return candidate.string();
 }
 } // namespace
 
@@ -421,6 +540,160 @@ void MeshToolsPanel::onImGui()
                           "vertex it started with. This throws those away for real, which is what "
                           "actually makes the saved file (and its load time) smaller. Destructive: "
                           "undo cannot bring the geometry back, so save under a new name.");
+
+    ImGui::Separator();
+    ImGui::TextUnformatted("Extract");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Turns the submesh(es) picked below into a new, separate object - a "
+                          "curtain or tablecloth modelled as part of a level mesh, say, pulled out "
+                          "so a softbody component can be added to it on its own.");
+
+    EditorApplication::SubmeshSelection& picked = app().submeshSelection();
+    const bool selectionMatchesObject = picked.object == object->id() && !picked.indices.empty();
+    usize extractTriangles = 0;
+    if (selectionMatchesObject && mesh)
+        for (u32 index : picked.indices)
+            if (index < mesh->submeshes.size())
+                extractTriangles += mesh->submeshes[index].indexCount / 3;
+
+    if (!selectionMatchesObject)
+        ImGui::TextDisabled("No submeshes picked - Ctrl-drag or Shift-click submeshes of this "
+                            "object in the Viewport to choose what to extract.");
+    else
+        ImGui::Text("%zu submesh(es) picked, %zu triangles", picked.indices.size(), extractTriangles);
+
+    static char extractNameBuffer[128];
+    if (selectionMatchesObject)
+    {
+        const std::string defaultName = defaultExtractName(object->name(), picked.indices);
+        if (mExtractName.empty())
+            mExtractName = defaultName;
+    }
+    std::snprintf(extractNameBuffer, sizeof(extractNameBuffer), "%s", mExtractName.c_str());
+    if (ImGui::InputText("New object name", extractNameBuffer, sizeof(extractNameBuffer)))
+        mExtractName = extractNameBuffer;
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Name of the GameObject the extracted geometry ends up on.");
+
+    ImGui::Checkbox("Remove from source", &mExtractRemoveFromSource);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Deletes the extracted submesh(es) from this object's own mesh, same as "
+                          "'Remove Submeshes Above' does. Only the submesh entries go - their "
+                          "triangles stay in the file until Compact Geometry + Save As... run on "
+                          "the source afterwards, same as everywhere else on this panel.");
+    ImGui::SameLine();
+    ImGui::Checkbox("Weld into one submesh", &mExtractWeld);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Off: each picked submesh keeps its own entry and its own material on "
+                          "the new object. On: all of them become a single submesh sharing one "
+                          "material - the first picked submesh's.");
+
+    ImGui::BeginDisabled(!selectionMatchesObject || mExtractName.empty());
+    if (ImGui::Button("Extract to GameObject"))
+    {
+        std::vector<u32> sortedIndices = picked.indices;
+        std::sort(sortedIndices.begin(), sortedIndices.end());
+        sortedIndices.erase(std::unique(sortedIndices.begin(), sortedIndices.end()),
+                            sortedIndices.end());
+        while (!sortedIndices.empty() && sortedIndices.back() >= data->submeshes.size())
+            sortedIndices.pop_back();
+
+        if (sortedIndices.empty())
+            mExtractStatus = "Extract failed: picked submesh indices no longer match this mesh.";
+        else
+        {
+            // The as-rendered material per slot: a renderer override fully
+            // replaces the mesh's own material for that slot (Scene.cpp's
+            // draw path reads exactly one or the other, never a mix), so
+            // baking overrides in here is what keeps the extracted piece
+            // looking the way it does in the viewport right now.
+            std::vector<Material> renderedMaterials = data->materials;
+            if (renderer->materialOverrideCount() > 0)
+            {
+                const Material* overrides = renderer->materialOverrides();
+                const u32 overrideCount = renderer->materialOverrideCount();
+                for (u32 slot = 0; slot < overrideCount && slot < renderedMaterials.size(); ++slot)
+                    renderedMaterials[slot] = overrides[slot];
+            }
+
+            MeshData extracted =
+                extractSubmeshes(*data, sortedIndices, renderedMaterials, mExtractWeld);
+            if (extracted.positions.empty() || extracted.indices.empty())
+                mExtractStatus = "Extract failed: picked submesh(es) reference no geometry.";
+            else
+            {
+                assets.computeBounds(extracted);
+                assets.computeSubMeshBounds(extracted);
+
+                const std::string directory = saveStartDirectory(app());
+                const std::string meshPath = uniqueMeshFilePath(directory, mExtractName);
+                if (!assets.saveMesh(extracted, meshPath))
+                {
+                    mExtractStatus = "Extract failed: could not write " + meshPath;
+                }
+                else
+                {
+                    // saveMesh() already wrote the .material sidecar next to it.
+                    app().recordMeshUndo(renderer->mesh());
+
+                    if (mExtractRemoveFromSource)
+                    {
+                        std::vector<u32> doomed = sortedIndices;
+                        std::sort(doomed.begin(), doomed.end(), std::greater<u32>());
+                        for (u32 index : doomed)
+                            assets.removeSubmesh(*data, index);
+                        renderer->setHiddenSubmeshes({});
+                        app().applyMeshEdit(renderer->mesh());
+                    }
+
+                    const MeshHandle extractedHandle = assets.createMesh(extracted);
+                    GameObject* newObject =
+                        extractedHandle.valid()
+                            ? app().scene().createGameObject(mExtractName, object->parent())
+                            : nullptr;
+                    if (!newObject)
+                        mExtractStatus = "Extract failed: could not upload the new mesh.";
+                    else
+                    {
+                        assets.registerMeshDesc(extractedHandle, MeshDesc::fromFile(meshPath));
+                        app().registerImportedMesh(extractedHandle, extracted);
+
+                        newObject->setPosition(object->position());
+                        newObject->setRotation(object->rotation());
+                        newObject->setScale(object->scale());
+                        MeshRenderer* newRenderer = newObject->addComponent<MeshRenderer>();
+                        newRenderer->setMesh(extractedHandle);
+                        // createGameObject() only queues the add - the same
+                        // flush adoptGeneratedMesh() runs before selecting
+                        // its own new object, needed here too so the object
+                        // is actually in the hierarchy by the time it is
+                        // selected.
+                        app().scene().update(0.0f);
+
+                        picked.object = 0;
+                        picked.indices.clear();
+                        mExtractName.clear();
+                        app().selection().select(newObject->id());
+                        app().markDirty();
+
+                        std::error_code error;
+                        const std::filesystem::path relative = std::filesystem::relative(
+                            meshPath, std::filesystem::path(RADION_ASSET_DIR), error);
+                        const std::string shownPath =
+                            !error && !relative.empty() ? relative.generic_string() : meshPath;
+                        mExtractStatus = "Extracted to '" + shownPath + "'";
+                        app().toasts().success("Extracted " + std::to_string(sortedIndices.size()) +
+                                               " submesh(es) to '" + newObject->name() + "'");
+                    }
+                }
+            }
+        }
+    }
+    ImGui::EndDisabled();
+    if (selectionMatchesObject && mExtractName.empty())
+        ImGui::TextDisabled("Name the new object first.");
+    if (!mExtractStatus.empty())
+        ImGui::TextWrapped("%s", mExtractStatus.c_str());
 
     ImGui::Separator();
     ImGui::TextUnformatted("Strip by height");

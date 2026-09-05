@@ -66,7 +66,13 @@ private:
     f32 mTerrainBrushStrength = 2.0f;
     bool mTerrainStrokeUndo = false;
 
-    void drawTransformGizmo(const glm::vec2& imageMin, const glm::vec2& imageSize);
+    // Returns whether ImGuizmo::Manipulate() actually ran this frame - ImGuizmo
+    // has no "not drawn this frame" state of its own, so IsOver()/IsUsing()
+    // keep reporting whatever the gizmo's screen position was the last frame
+    // Manipulate() ran (a different tool, a different object, or nowhere on
+    // screen at all) on every frame it does not. Callers must treat
+    // IsOver()/IsUsing() as meaningless unless this came back true.
+    bool drawTransformGizmo(const glm::vec2& imageMin, const glm::vec2& imageSize);
     // Selects every object whose origin projects inside the screen-space
     // rectangle. Additive when `add` (Shift held), otherwise replaces.
     void selectInRect(const glm::vec2& min, const glm::vec2& max, bool add);
@@ -86,7 +92,20 @@ private:
     // retargets the same ImGuizmo onto a bone (rotate, FK) or an IK chain's
     // target (translate) instead of the selected object's own transform,
     // driven by EditorApplication::animationPoseTarget().
-    void drawBonePoseGizmo(const glm::vec2& imageMin, const glm::vec2& imageSize);
+    // Same "did Manipulate() run" contract as drawTransformGizmo().
+    bool drawBonePoseGizmo(const glm::vec2& imageMin, const glm::vec2& imageSize);
+
+    // The Inspector's ragdoll part list and raycastRagdollPart()'s own
+    // counterpart to drawTransformGizmo() - retargets the gizmo onto one
+    // Radion::Ragdoll part's PartProfile (localOffset/localRotation) instead
+    // of the selected object's own transform, driven by
+    // EditorApplication::ragdollPartTarget(). Translate/Rotate only (mTool
+    // 2/3) - Scale has no single field on PartProfile to drive, see Size
+    // Scale's own inspector control instead. No-op (and no manipulation)
+    // once the ragdoll is active(): the live RigidBody is physics-driven at
+    // that point, not something a profile edit repositions.
+    // Same "did Manipulate() run" contract as drawTransformGizmo().
+    bool drawRagdollPartGizmo(const glm::vec2& imageMin, const glm::vec2& imageSize);
 };
 
 } // namespace Radion

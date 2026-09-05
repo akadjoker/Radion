@@ -1151,22 +1151,29 @@ bool Narrowphase::convexPlane(const CollisionShape& a, const glm::mat4& transfor
     return true;
 }
 
-bool Narrowphase::collide(const CollisionShape& a, const glm::mat4& transformA,
-                          const CollisionShape& b, const glm::mat4& transformB,
-                          ContactManifold& out, f32 margin)
+namespace
+{
+
+// The pairwise dispatch for every shape pair that produces exactly one
+// manifold - everything except a Trimesh or a Compound on either side, which
+// collideAll() decomposes before ever reaching this. Kept as a free function
+// so collideAll() can call it directly without going through the Compound
+// check in Narrowphase::collide() a second time.
+bool collideSingle(const CollisionShape& a, const glm::mat4& transformA, const CollisionShape& b,
+                   const glm::mat4& transformB, ContactManifold& out, f32 margin)
 {
     if (b.type() == ShapeType::Plane &&
         (a.type() == ShapeType::Sphere || a.type() == ShapeType::Box ||
          a.type() == ShapeType::Capsule || a.type() == ShapeType::ConvexHull))
-        return convexPlane(a, transformA, static_cast<const PlaneShape&>(b), transformB, out,
-                           margin);
+        return Narrowphase::convexPlane(a, transformA, static_cast<const PlaneShape&>(b),
+                                        transformB, out, margin);
 
     if (a.type() == ShapeType::Plane &&
         (b.type() == ShapeType::Sphere || b.type() == ShapeType::Box ||
          b.type() == ShapeType::Capsule || b.type() == ShapeType::ConvexHull))
     {
-        if (!convexPlane(b, transformB, static_cast<const PlaneShape&>(a), transformA, out,
-                         margin))
+        if (!Narrowphase::convexPlane(b, transformB, static_cast<const PlaneShape&>(a), transformA,
+                                      out, margin))
             return false;
         out.normal = -out.normal;
         out.buildTangents();
@@ -1174,19 +1181,20 @@ bool Narrowphase::collide(const CollisionShape& a, const glm::mat4& transformA,
     }
 
     if (a.type() == ShapeType::Sphere && b.type() == ShapeType::Sphere)
-        return sphereSphere(static_cast<const SphereShape&>(a), transformA,
-                            static_cast<const SphereShape&>(b), transformB, out, margin);
+        return Narrowphase::sphereSphere(static_cast<const SphereShape&>(a), transformA,
+                                         static_cast<const SphereShape&>(b), transformB, out,
+                                         margin);
 
     if (a.type() == ShapeType::Sphere && b.type() == ShapeType::Box)
-        return sphereBox(static_cast<const SphereShape&>(a), transformA,
-                         static_cast<const BoxShape&>(b), transformB, out, margin);
+        return Narrowphase::sphereBox(static_cast<const SphereShape&>(a), transformA,
+                                      static_cast<const BoxShape&>(b), transformB, out, margin);
 
     if (a.type() == ShapeType::Box && b.type() == ShapeType::Sphere)
     {
         // Solved in the other order and flipped, so there is one sphere-box
         // routine to be right rather than two to keep agreeing.
-        if (!sphereBox(static_cast<const SphereShape&>(b), transformB,
-                       static_cast<const BoxShape&>(a), transformA, out, margin))
+        if (!Narrowphase::sphereBox(static_cast<const SphereShape&>(b), transformB,
+                                    static_cast<const BoxShape&>(a), transformA, out, margin))
             return false;
         out.normal = -out.normal;
         out.buildTangents();
@@ -1194,26 +1202,28 @@ bool Narrowphase::collide(const CollisionShape& a, const glm::mat4& transformA,
     }
 
     if (a.type() == ShapeType::Box && b.type() == ShapeType::Box)
-        return boxBox(static_cast<const BoxShape&>(a), transformA,
-                      static_cast<const BoxShape&>(b), transformB, out, margin);
+        return Narrowphase::boxBox(static_cast<const BoxShape&>(a), transformA,
+                                   static_cast<const BoxShape&>(b), transformB, out, margin);
 
     // Every capsule pair is solved with the capsule first and the result
     // flipped when it was asked the other way round, so there is one routine
     // per pair to be right about rather than two to keep in agreement.
     if (a.type() == ShapeType::Capsule && b.type() == ShapeType::Sphere)
-        return capsuleSphere(static_cast<const CapsuleShape&>(a), transformA,
-                             static_cast<const SphereShape&>(b), transformB, out, margin);
+        return Narrowphase::capsuleSphere(static_cast<const CapsuleShape&>(a), transformA,
+                                          static_cast<const SphereShape&>(b), transformB, out,
+                                          margin);
     if (a.type() == ShapeType::Capsule && b.type() == ShapeType::Capsule)
-        return capsuleCapsule(static_cast<const CapsuleShape&>(a), transformA,
-                              static_cast<const CapsuleShape&>(b), transformB, out, margin);
+        return Narrowphase::capsuleCapsule(static_cast<const CapsuleShape&>(a), transformA,
+                                           static_cast<const CapsuleShape&>(b), transformB, out,
+                                           margin);
     if (a.type() == ShapeType::Capsule && b.type() == ShapeType::Box)
-        return capsuleBox(static_cast<const CapsuleShape&>(a), transformA,
-                          static_cast<const BoxShape&>(b), transformB, out, margin);
+        return Narrowphase::capsuleBox(static_cast<const CapsuleShape&>(a), transformA,
+                                       static_cast<const BoxShape&>(b), transformB, out, margin);
 
     if (b.type() == ShapeType::Capsule &&
         (a.type() == ShapeType::Sphere || a.type() == ShapeType::Box))
     {
-        if (!collide(b, transformB, a, transformA, out, margin))
+        if (!collideSingle(b, transformB, a, transformA, out, margin))
             return false;
         out.normal = -out.normal;
         out.buildTangents();
@@ -1224,24 +1234,26 @@ bool Narrowphase::collide(const CollisionShape& a, const glm::mat4& transformA,
     // when it was asked the other way round, the same rule every other pair
     // above already follows.
     if (a.type() == ShapeType::ConvexHull && b.type() == ShapeType::ConvexHull)
-        return convexHullConvexHull(static_cast<const ConvexHullShape&>(a), transformA,
-                                    static_cast<const ConvexHullShape&>(b), transformB, out,
-                                    margin);
+        return Narrowphase::convexHullConvexHull(static_cast<const ConvexHullShape&>(a), transformA,
+                                                 static_cast<const ConvexHullShape&>(b), transformB,
+                                                 out, margin);
     if (a.type() == ShapeType::ConvexHull && b.type() == ShapeType::Sphere)
-        return convexHullSphere(static_cast<const ConvexHullShape&>(a), transformA,
-                                static_cast<const SphereShape&>(b), transformB, out, margin);
+        return Narrowphase::convexHullSphere(static_cast<const ConvexHullShape&>(a), transformA,
+                                             static_cast<const SphereShape&>(b), transformB, out,
+                                             margin);
     if (a.type() == ShapeType::ConvexHull && b.type() == ShapeType::Box)
-        return convexHullBox(static_cast<const ConvexHullShape&>(a), transformA,
-                             static_cast<const BoxShape&>(b), transformB, out, margin);
+        return Narrowphase::convexHullBox(static_cast<const ConvexHullShape&>(a), transformA,
+                                          static_cast<const BoxShape&>(b), transformB, out, margin);
     if (a.type() == ShapeType::ConvexHull && b.type() == ShapeType::Capsule)
-        return convexHullCapsule(static_cast<const ConvexHullShape&>(a), transformA,
-                                 static_cast<const CapsuleShape&>(b), transformB, out, margin);
+        return Narrowphase::convexHullCapsule(static_cast<const ConvexHullShape&>(a), transformA,
+                                              static_cast<const CapsuleShape&>(b), transformB, out,
+                                              margin);
 
     if (b.type() == ShapeType::ConvexHull &&
         (a.type() == ShapeType::Sphere || a.type() == ShapeType::Box ||
          a.type() == ShapeType::Capsule))
     {
-        if (!collide(b, transformB, a, transformA, out, margin))
+        if (!collideSingle(b, transformB, a, transformA, out, margin))
             return false;
         out.normal = -out.normal;
         out.buildTangents();
@@ -1249,6 +1261,110 @@ bool Narrowphase::collide(const CollisionShape& a, const glm::mat4& transformA,
     }
 
     return false;
+}
+
+// The manifold with the deepest point, which is what a caller wanting only
+// one contact actually wants - not simply the first child or triangle that
+// happened to touch.
+const ContactManifold* deepestManifold(const std::vector<ContactManifold>& manifolds)
+{
+    const ContactManifold* deepest = nullptr;
+    f32 bestPenetration = -std::numeric_limits<f32>::max();
+    for (const ContactManifold& manifold : manifolds)
+        for (u32 i = 0; i < manifold.count; ++i)
+            if (manifold.points[i].penetration > bestPenetration)
+            {
+                bestPenetration = manifold.points[i].penetration;
+                deepest = &manifold;
+            }
+    return deepest;
+}
+
+} // namespace
+
+bool Narrowphase::collide(const CollisionShape& a, const glm::mat4& transformA,
+                          const CollisionShape& b, const glm::mat4& transformB,
+                          ContactManifold& out, f32 margin)
+{
+    // The plain pairwise case never allocates the vector collideAll() needs,
+    // so it stays on the direct path instead of going through collectAll()
+    // and picking its own answer back out again.
+    if (a.type() != ShapeType::Trimesh && b.type() != ShapeType::Trimesh &&
+        a.type() != ShapeType::Compound && b.type() != ShapeType::Compound)
+        return collideSingle(a, transformA, b, transformB, out, margin);
+
+    static thread_local std::vector<ContactManifold> manifolds;
+    manifolds.clear();
+    if (!collideAll(a, transformA, b, transformB, manifolds, margin))
+        return false;
+    const ContactManifold* deepest = deepestManifold(manifolds);
+    if (!deepest)
+        return false;
+    out = *deepest;
+    return true;
+}
+
+bool Narrowphase::collideAll(const CollisionShape& a, const glm::mat4& transformA,
+                             const CollisionShape& b, const glm::mat4& transformB,
+                             std::vector<ContactManifold>& out, f32 margin)
+{
+    if (a.type() == ShapeType::Compound)
+    {
+        const CompoundShape& compound = static_cast<const CompoundShape&>(a);
+        bool any = false;
+        for (u32 i = 0; i < compound.childCount(); ++i)
+        {
+            const CompoundShape::Child& child = compound.childAt(i);
+            if (collideAll(*child.shape, transformA * child.localTransform, b, transformB, out,
+                          margin))
+                any = true;
+        }
+        return any;
+    }
+
+    if (b.type() == ShapeType::Compound)
+    {
+        const CompoundShape& compound = static_cast<const CompoundShape&>(b);
+        bool any = false;
+        for (u32 i = 0; i < compound.childCount(); ++i)
+        {
+            const CompoundShape::Child& child = compound.childAt(i);
+            if (collideAll(a, transformA, *child.shape, transformB * child.localTransform, out,
+                          margin))
+                any = true;
+        }
+        return any;
+    }
+
+    if (a.type() == ShapeType::Trimesh && b.type() == ShapeType::Trimesh)
+        return false; // two static meshes never move against each other
+
+    if (b.type() == ShapeType::Trimesh)
+        return convexTrimesh(a, transformA, static_cast<const TrimeshShape&>(b), transformB, out,
+                             margin);
+
+    if (a.type() == ShapeType::Trimesh)
+    {
+        const usize before = out.size();
+        if (!convexTrimesh(b, transformB, static_cast<const TrimeshShape&>(a), transformA, out,
+                           margin))
+            return false;
+        // convexTrimesh() always reports convex-towards-mesh; the mesh is A
+        // here; flip so the normal keeps running from A towards B like every
+        // other pair.
+        for (usize i = before; i < out.size(); ++i)
+        {
+            out[i].normal = -out[i].normal;
+            out[i].buildTangents();
+        }
+        return true;
+    }
+
+    ContactManifold manifold;
+    if (!collideSingle(a, transformA, b, transformB, manifold, margin))
+        return false;
+    out.push_back(manifold);
+    return true;
 }
 
 namespace
@@ -1807,6 +1923,97 @@ bool raycastTrimesh(const TrimeshShape& mesh, const glm::mat4& transform, const 
     return true;
 }
 
+bool raycastCompound(const CompoundShape& compound, const glm::mat4& transform, const Ray& ray,
+                     f32 maxDistance, ShapeRayHit& hit)
+{
+    bool found = false;
+    f32 nearest = maxDistance;
+    for (u32 i = 0; i < compound.childCount(); ++i)
+    {
+        const CompoundShape::Child& child = compound.childAt(i);
+        ShapeRayHit childHit;
+        if (!Narrowphase::raycast(*child.shape, transform * child.localTransform, ray, nearest,
+                                  childHit))
+            continue;
+        nearest = childHit.distance;
+        hit = childHit;
+        found = true;
+    }
+    return found;
+}
+
+// Slab clip against every face's half-space, the standard convex-polyhedron
+// raycast: each face shrinks the ray's surviving [tNear, tFar] interval from
+// whichever side its plane faces, and the hull is missed the moment the
+// interval closes. Unclamped near/far and the near>=0?near:far pick at the
+// end match Ray::intersects(const AABB&, float&) exactly, so an origin
+// starting inside the hull is handled the same way an origin inside a box
+// already is. World space throughout, matching hullFaceNormal()/
+// hullFacePolygon() - both already take `transform` themselves.
+bool raycastConvexHull(const ConvexHullShape& hull, const glm::mat4& transform, const Ray& ray,
+                       f32 maxDistance, ShapeRayHit& hit)
+{
+    const u32 faceCount = hull.faceCount();
+    if (faceCount == 0)
+        return false;
+
+    f32 tNear = -3.402823466e+38f;
+    f32 tFar = 3.402823466e+38f;
+    glm::vec3 nearNormal(0.0f, 1.0f, 0.0f);
+    glm::vec3 farNormal(0.0f, 1.0f, 0.0f);
+
+    for (u32 face = 0; face < faceCount; ++face)
+    {
+        const glm::vec3 normal = hullFaceNormal(hull, transform, face);
+        glm::vec3 polygon[kHullArrayCapacity];
+        const u32 vertexCount = hullFacePolygon(hull, transform, face, polygon, kHullArrayCapacity);
+        if (vertexCount == 0)
+            continue;
+        const f32 planeOffset = glm::dot(normal, polygon[0]);
+
+        const f32 denom = glm::dot(normal, ray.direction);
+        const f32 numer = planeOffset - glm::dot(normal, ray.origin);
+        if (std::abs(denom) < kEpsilon)
+        {
+            // Ray parallel to this face: outside its half-space is a miss
+            // no matter what any other face says.
+            if (numer < 0.0f)
+                return false;
+            continue;
+        }
+
+        const f32 t = numer / denom;
+        if (denom < 0.0f)
+        {
+            if (t > tNear)
+            {
+                tNear = t;
+                nearNormal = normal;
+            }
+        }
+        else if (t < tFar)
+        {
+            tFar = t;
+            farNormal = -normal;
+        }
+        if (tNear > tFar)
+            return false;
+    }
+
+    if (tFar < 0.0f)
+        return false;
+
+    const bool enteredFromOutside = tNear >= 0.0f;
+    const f32 t = enteredFromOutside ? tNear : tFar;
+    if (t > maxDistance)
+        return false;
+
+    hit.distance = t;
+    hit.point = ray.at(t);
+    hit.normal = enteredFromOutside ? nearNormal : farNormal;
+    return true;
+}
+
 bool overlapSphereShape(const SphereShape& sphere, const glm::mat4& transform,
                         const glm::vec3& centre, f32 radius)
 {
@@ -1868,6 +2075,34 @@ bool overlapSphereShape(const PlaneShape& plane, const glm::mat4& transform,
     return glm::dot(normal, centre - origin) <= radius;
 }
 
+// Same SAT convexHullSphere() the real simulation path uses (collideSingle()),
+// just against a throwaway SphereShape standing in for the query sphere -
+// the manifold it fills is never read, only whether it found one.
+bool overlapSphereShape(const ConvexHullShape& hull, const glm::mat4& transform,
+                        const glm::vec3& centre, f32 radius)
+{
+    const SphereShape querySphere(radius);
+    glm::mat4 queryTransform(1.0f);
+    queryTransform[3] = glm::vec4(centre, 1.0f);
+
+    ContactManifold scratch;
+    return Narrowphase::convexHullSphere(hull, transform, querySphere, queryTransform, scratch,
+                                         0.0f);
+}
+
+bool overlapSphereCompound(const CompoundShape& compound, const glm::mat4& transform,
+                           const glm::vec3& centre, f32 radius)
+{
+    for (u32 i = 0; i < compound.childCount(); ++i)
+    {
+        const CompoundShape::Child& child = compound.childAt(i);
+        if (Narrowphase::overlapSphere(*child.shape, transform * child.localTransform, centre,
+                                       radius))
+            return true;
+    }
+    return false;
+}
+
 } // namespace
 
 bool Narrowphase::raycast(const CollisionShape& shape, const glm::mat4& transform, const Ray& ray,
@@ -1891,6 +2126,12 @@ bool Narrowphase::raycast(const CollisionShape& shape, const glm::mat4& transfor
     case ShapeType::Trimesh:
         return raycastTrimesh(static_cast<const TrimeshShape&>(shape), transform, ray, maxDistance,
                               hit);
+    case ShapeType::Compound:
+        return raycastCompound(static_cast<const CompoundShape&>(shape), transform, ray,
+                               maxDistance, hit);
+    case ShapeType::ConvexHull:
+        return raycastConvexHull(static_cast<const ConvexHullShape&>(shape), transform, ray,
+                                 maxDistance, hit);
     default:
         return false;
     }
@@ -1917,6 +2158,12 @@ bool Narrowphase::overlapSphere(const CollisionShape& shape, const glm::mat4& tr
     case ShapeType::Trimesh:
         return overlapSphereShape(static_cast<const TrimeshShape&>(shape), transform, centre,
                                   radius);
+    case ShapeType::ConvexHull:
+        return overlapSphereShape(static_cast<const ConvexHullShape&>(shape), transform, centre,
+                                  radius);
+    case ShapeType::Compound:
+        return overlapSphereCompound(static_cast<const CompoundShape&>(shape), transform, centre,
+                                     radius);
     default:
         return false;
     }

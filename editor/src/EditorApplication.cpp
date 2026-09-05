@@ -23,6 +23,7 @@
 #include "Scene.h"
 #include "ScriptCache.h"
 #include "Shadows.h"
+#include "VolumetricPass.h"
 #include "panels/AnimationPanel.h"
 #include "panels/AssetsPanel.h"
 #include "panels/ConsolePanel.h"
@@ -31,6 +32,7 @@
 #include "panels/HierarchyPanel.h"
 #include "panels/InspectorPanel.h"
 #include "panels/LightmapPanel.h"
+#include "panels/MaterialPanel.h"
 #include "panels/MeshToolsPanel.h"
 #include "panels/ProfilerPanel.h"
 #include "panels/SettingsPanel.h"
@@ -355,6 +357,7 @@ void EditorApplication::buildPanels()
     mScriptEditor = new ScriptEditorPanel(*this);
     mPanels.push_back(mScriptEditor);
     mPanels.push_back(new MeshToolsPanel(*this));
+    mPanels.push_back(new MaterialPanel(*this));
     mPanels.push_back(new TilePainterPanel(*this));
     mPanels.push_back(new LightmapPanel(*this));
     mPanels.push_back(new VolumePanel(*this));
@@ -366,7 +369,7 @@ void EditorApplication::buildPanels()
     {
         const auto saved = mSettings.panelOpen.find(panel->title());
         const bool optionalTool = panel->title() == "Lightmap" || panel->title() == "Volume" ||
-                                  panel->title() == "Mesh Tools" ||
+                                  panel->title() == "Mesh Tools" || panel->title() == "Materials" ||
                                   panel->title() == "Tile Painter" ||
                                   panel->title() == "Settings" || panel->title() == "Animation" ||
                                   panel->title() == "Debug" || panel->title() == "Profiler";
@@ -416,22 +419,120 @@ void EditorApplication::buildDefaultScene()
 
 void EditorApplication::applyNewSceneRenderDefaults()
 {
-    // A new scene starts with the desktop look, not with a neutral one. The
-    // stack off means no tone mapping at all - the viewport then shows a
-    // clamped HDR buffer through a fallback gamma, which reads as a flat,
-    // washed image and is not what any of this is meant to look like.
+    // Every section below is one the serializer reads with json.value(field,
+    // <current value>): nothing here is owned by a Scene, so whatever the
+    // previously edited scene left in the engine stays until it is put back
+    // by hand. A new scene that skipped any of them would open with the sky,
+    // the fog and the grading of whichever scene happened to precede it.
+    //
+    // The values are the desktop look rather than a neutral one. The stack
+    // off, in particular, means no tone mapping at all - the viewport then
+    // shows a clamped HDR buffer through a fallback gamma, which reads as a
+    // flat, washed image and is not what any of this is meant to look like.
     PostProcessStack& post = mEngine.postProcess();
+    const PostProcessStack postDefaults;
+    post.exposure = postDefaults.exposure;
+    post.toneMap = postDefaults.toneMap;
+    post.bloomThreshold = postDefaults.bloomThreshold;
+    post.bloomSoftKnee = postDefaults.bloomSoftKnee;
+    post.bloomStrength = postDefaults.bloomStrength;
+    post.fxaaSubpixel = postDefaults.fxaaSubpixel;
+    post.fxaaEdgeThreshold = postDefaults.fxaaEdgeThreshold;
+    post.fxaaEdgeThresholdMin = postDefaults.fxaaEdgeThresholdMin;
+    post.ssaoRadius = postDefaults.ssaoRadius;
+    post.ssaoBias = postDefaults.ssaoBias;
+    post.ssaoIntensity = postDefaults.ssaoIntensity;
+    post.ssaoSamples = postDefaults.ssaoSamples;
+    post.ssaoDepthSigma = postDefaults.ssaoDepthSigma;
+    post.ssaoBlur = postDefaults.ssaoBlur;
+    post.ssaoDebug = postDefaults.ssaoDebug;
+    post.taaFeedback = postDefaults.taaFeedback;
+    post.taaMotionFeedback = postDefaults.taaMotionFeedback;
+    post.taaClipWidth = postDefaults.taaClipWidth;
+    post.taaSharpness = postDefaults.taaSharpness;
     post.enabled = true;
     post.ssaoEnabled = true;
-    post.setEnabled(PostEffect::Bloom, true);
-    post.setEnabled(PostEffect::FXAA, true);
+    // The list round-trips its order, so a scene whose layers were moved
+    // leaves them moved. Rebuilt here in the order Engine creates them.
+    post.clear();
+    post.add(PostEffect::Bloom);
+    post.add(PostEffect::ToneMap);
+    post.add(PostEffect::FXAA);
     // Temporal accumulation stays opt-in while the reactive mask is still
     // written as a constant zero: with it, transparencies and particles
     // trail. FXAA covers the edges until that is fixed.
     post.taaEnabled = false;
 
     if (LensFlarePass* lensFlare = mEngine.lensFlare())
+    {
+        const LensFlarePass defaults;
+        lensFlare->sunDistance = defaults.sunDistance;
+        lensFlare->occlusionRadius = defaults.occlusionRadius;
+        lensFlare->debugOcclusion = defaults.debugOcclusion;
         lensFlare->enabled = false;
+    }
+
+    // Sun angle, time of day, ambient and clouds all live here, and every
+    // one of them survives into the next scene without this.
+    SkySettings& sky = mEngine.sky();
+    const std::string cubemapDirectory = sky.cubemapDirectory;
+    sky = SkySettings();
+    sky.cubemapDirectory = cubemapDirectory;
+    sky.updateSun();
+
+    if (VolumetricPass* volumetric = mEngine.volumetric())
+    {
+        // Field by field rather than by assignment: the pass owns its
+        // pipelines, buffers and proxy meshes, and only the settings above
+        // them belong to the scene.
+        const VolumetricPass defaults;
+        volumetric->sunEnabled = defaults.sunEnabled;
+        volumetric->spotEnabled = defaults.spotEnabled;
+        volumetric->pointEnabled = defaults.pointEnabled;
+        volumetric->rectEnabled = defaults.rectEnabled;
+        volumetric->blurEnabled = defaults.blurEnabled;
+        volumetric->samples = defaults.samples;
+        volumetric->scattering = defaults.scattering;
+        volumetric->maxDistance = defaults.maxDistance;
+        volumetric->strength = defaults.strength;
+        volumetric->debugFallback = defaults.debugFallback;
+        volumetric->sunDensity = defaults.sunDensity;
+        volumetric->spotDensity = defaults.spotDensity;
+        volumetric->spotStrength = defaults.spotStrength;
+        volumetric->pointDensity = defaults.pointDensity;
+        volumetric->pointStrength = defaults.pointStrength;
+        volumetric->rectDensity = defaults.rectDensity;
+        volumetric->rectStrength = defaults.rectStrength;
+        volumetric->pointProxyIsCube = defaults.pointProxyIsCube;
+    }
+
+    if (Lighting* lighting = mEngine.lighting())
+    {
+        lighting->tiled = true;
+        lighting->use25D = true;
+        lighting->debugTiles = false;
+        lighting->decalsEnabled = true;
+        lighting->atlasSettings() = ShadowAtlasSettings();
+    }
+
+    // The cubemap itself stays allocated - only what the scene file carries
+    // is put back, so a probe that was moved and made Manual by the previous
+    // scene does not keep those in the new one.
+    EnvironmentProbe& probe = mEngine.environmentProbe();
+    const EnvironmentProbe probeDefaults;
+    probe.position = probeDefaults.position;
+    probe.extents = probeDefaults.extents;
+    probe.influenceRadius = probeDefaults.influenceRadius;
+    probe.intensity = probeDefaults.intensity;
+    probe.content = probeDefaults.content;
+    probe.refresh = probeDefaults.refresh;
+    probe.interval = probeDefaults.interval;
+    probe.nearPlane = probeDefaults.nearPlane;
+    probe.farPlane = probeDefaults.farPlane;
+    probe.enabled = probeDefaults.enabled;
+    probe.invalidate();
+
+    ParticleDraws().setTextureFile(std::string());
 
     // Four stable 2048 cascades: a desktop GPU rasterizes them comfortably,
     // and the extra density is what stops the first cascade showing its
@@ -1030,14 +1131,23 @@ void EditorApplication::redo()
 void EditorApplication::newScene()
 {
     Scene* fresh = new Scene();
-    replaceScene(fresh);
+    // Before replaceScene(), which snapshots the render settings for the
+    // dirty check - taken first it would hold the previous scene's ones and
+    // report the fresh scene as modified the moment it is created.
     applyNewSceneRenderDefaults();
+    replaceScene(fresh);
     // Without this the fresh scene has no active camera and no light - the
     // Viewport/Game panels both bail out with nothing to render ("black
     // screen") until the user adds one by hand.
     buildDefaultScene();
+    // Every state in here belongs to the scene being replaced: an undo from
+    // the fresh scene would install the previous one over it, render
+    // settings included.
+    mUndoStates.clear();
+    mUndoPosition = 0;
     mScenePath.clear();
     mDirty = false;
+    mAutoSaveTimer = 0.0f;
     mLastDiagnostics.clear();
     if (!mProjectRoot.empty())
     {
@@ -1395,10 +1505,7 @@ GameObject* EditorApplication::adoptGeneratedMesh(const std::string& name,
         toasts().error("Could not write " + FileSystem::fileName(meshOutput));
         return nullptr;
     }
-    if (!data.materials.empty() &&
-        !MaterialManager::getSingleton().save(outputBase + ".material", data.materials))
-        Log::error("EditorApplication: could not write '%s'", (outputBase + ".material").c_str());
-
+    // saveMesh() already wrote the .material sidecar next to it.
     addProjectSearchPath(FileSystem::directoryOf(meshOutput));
 
     const MeshHandle mesh = Assets().createMesh(data);
@@ -1758,6 +1865,7 @@ void EditorApplication::drawDockspace()
             ImGui::DockBuilderDockWindow(kDebugWindow, bottom);
             ImGui::DockBuilderDockWindow(kProfilerWindow, bottom);
             ImGui::DockBuilderDockWindow("Mesh Tools", bottom);
+            ImGui::DockBuilderDockWindow("Materials", bottom);
             ImGui::DockBuilderDockWindow("Tile Painter", bottom);
             ImGui::DockBuilderDockWindow("Lightmap", bottom);
             ImGui::DockBuilderDockWindow("Volume", bottom);

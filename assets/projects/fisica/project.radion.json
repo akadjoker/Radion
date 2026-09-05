@@ -1,0 +1,16 @@
+{
+    "activeScene": "Scenes/ragdool.scene.json",
+    "assetRoot": "Assets",
+    "format": "radion-project",
+    "name": "fisica",
+    "scenes": [
+        "Scenes/NewScene.scene.json",
+        "Scenes/scne1.scene.json",
+        "Scenes/NewScene2.scene.json",
+        "Scenes/ragdool.scene.json"
+    ],
+    "searchPaths": [
+        "/media/projectos/projects/cpp/Radion/assets/projects/fisica/Assets"
+    ],
+    "version": 1
+}

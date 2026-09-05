@@ -2,6 +2,7 @@
 
 #include "softbody/SoftBody.h"
 
+#include "Log.h"
 #include "Scene.h"
 #include "collision/CollisionShape.h"
 #include "collision/Narrowphase.h"
@@ -53,6 +54,35 @@ f32 particleTravel(const SoftBody::Particle& particle, const glm::vec3& gravity,
     const glm::vec3 acceleration = gravity + windPerParticle * particle.invMass;
     return (glm::length(particle.velocity) + glm::length(acceleration) * dt) * dt;
 }
+
+// Every edge of a manifold-closed triangle mesh borders exactly two
+// triangles; one border edge (borders exactly one) is enough to prove the
+// mesh is open. Independent of winding or orientation - it only counts how
+// many triangles share each edge, not which side they face.
+bool meshIsClosed(const u32* indices, u32 indexCount)
+{
+    const u32 triangleCount = indexCount / 3;
+    std::vector<u64> edgeKeys;
+    edgeKeys.reserve(static_cast<usize>(triangleCount) * 3);
+    for (u32 triangle = 0; triangle < triangleCount; ++triangle)
+    {
+        const u32 v[3] = {indices[triangle * 3], indices[triangle * 3 + 1],
+                          indices[triangle * 3 + 2]};
+        for (u32 e = 0; e < 3; ++e)
+            edgeKeys.push_back(edgeKey(v[e], v[(e + 1) % 3]));
+    }
+    std::sort(edgeKeys.begin(), edgeKeys.end());
+    for (usize i = 0; i < edgeKeys.size();)
+    {
+        usize end = i + 1;
+        while (end < edgeKeys.size() && edgeKeys[end] == edgeKeys[i])
+            ++end;
+        if (end - i != 2)
+            return false;
+        i = end;
+    }
+    return true;
+}
 } // namespace
 
 void SoftBody::clear()
@@ -61,6 +91,7 @@ void SoftBody::clear()
     mConstraints.clear();
     mBendConstraints.clear();
     mAttachments.clear();
+    clearVolumeConstraint();
 }
 
 void SoftBody::setParticles(const glm::vec3* positions, u32 count, f32 totalMass)
@@ -68,6 +99,7 @@ void SoftBody::setParticles(const glm::vec3* positions, u32 count, f32 totalMass
     mParticles.clear();
     mConstraints.clear();
     mBendConstraints.clear();
+    clearVolumeConstraint();
     mAttachments.clear();
     if (!positions || count == 0)
         return;
@@ -173,6 +205,53 @@ void SoftBody::buildFromMesh(const u32* indices, u32 indexCount, f32 structuralC
 
         i = end;
     }
+}
+
+// Not a port - see VolumeConstraint's own comment in the header for why
+// none of the references on disk apply here, and what this is built from
+// instead.
+f32 SoftBody::currentVolume() const
+{
+    f32 sixVolume = 0.0f;
+    for (usize i = 0; i < mVolumeConstraint.triangles.size(); i += 3)
+    {
+        const glm::vec3& x0 = mParticles[mVolumeConstraint.triangles[i]].position;
+        const glm::vec3& x1 = mParticles[mVolumeConstraint.triangles[i + 1]].position;
+        const glm::vec3& x2 = mParticles[mVolumeConstraint.triangles[i + 2]].position;
+        sixVolume += glm::dot(x0, glm::cross(x1, x2));
+    }
+    return sixVolume / 6.0f;
+}
+
+void SoftBody::clearVolumeConstraint()
+{
+    mVolumeConstraint.triangles.clear();
+    mVolumeConstraint.restVolume = 0.0f;
+    mVolumeConstraint.active = false;
+    mVolumeGradients.clear();
+}
+
+bool SoftBody::buildVolumeConstraint(const u32* indices, u32 indexCount, f32 compliance)
+{
+    if (!indices || indexCount < 12 || indexCount % 3 != 0 || mParticles.empty())
+    {
+        Log::warning("SoftBody: volume constraint needs a triangle list of at least 4 faces");
+        return false;
+    }
+    if (!meshIsClosed(indices, indexCount))
+    {
+        Log::warning("SoftBody: volume constraint refused - mesh is not closed (found a "
+                    "boundary edge shared by only one triangle). A cloth or an open sheet "
+                    "must never gain volume by accident.");
+        return false;
+    }
+
+    mVolumeConstraint.triangles.assign(indices, indices + indexCount);
+    mVolumeConstraint.compliance = glm::max(compliance, 0.0f);
+    mVolumeConstraint.active = true;
+    mVolumeGradients.assign(mParticles.size(), glm::vec3(0.0f));
+    mVolumeConstraint.restVolume = currentVolume();
+    return true;
 }
 
 void SoftBody::setPinned(u32 index, bool pinnedState)
@@ -338,6 +417,61 @@ void SoftBody::projectDihedralBendConstraints(f32 dt)
     }
 }
 
+// One scalar constraint C = V - pressure * restVolume over the whole closed
+// mesh, V the signed volume from currentVolume()'s own sum. Its gradient
+// w.r.t. one vertex is the sum, over every triangle that vertex is part of,
+// of the cross product of that triangle's OTHER two vertex positions (cyclic
+// - see the three terms below): differentiating x0 . (x1 x x2) by each of
+// its three vertices in turn gives (x1 x x2), (x2 x x0) and (x0 x x1). The
+// solve itself is the same single-Lagrange-multiplier XPBD update
+// DistanceConstraint uses above, just with as many gradients as the mesh has
+// vertices instead of two.
+void SoftBody::projectVolumeConstraint(f32 dt)
+{
+    if (!mVolumeConstraint.active)
+        return;
+
+    std::fill(mVolumeGradients.begin(), mVolumeGradients.end(), glm::vec3(0.0f));
+
+    f32 sixVolume = 0.0f;
+    const std::vector<u32>& triangles = mVolumeConstraint.triangles;
+    for (usize i = 0; i < triangles.size(); i += 3)
+    {
+        const u32 ia = triangles[i];
+        const u32 ib = triangles[i + 1];
+        const u32 ic = triangles[i + 2];
+        const glm::vec3& x0 = mParticles[ia].position;
+        const glm::vec3& x1 = mParticles[ib].position;
+        const glm::vec3& x2 = mParticles[ic].position;
+
+        sixVolume += glm::dot(x0, glm::cross(x1, x2));
+        mVolumeGradients[ia] += glm::cross(x1, x2);
+        mVolumeGradients[ib] += glm::cross(x2, x0);
+        mVolumeGradients[ic] += glm::cross(x0, x1);
+    }
+
+    const f32 c = sixVolume / 6.0f - mPressure * mVolumeConstraint.restVolume;
+
+    const f32 inverseStepSquared = dt > 0.0f ? 1.0f / (dt * dt) : 0.0f;
+    f32 denominator = mVolumeConstraint.compliance * inverseStepSquared;
+    for (u32 i = 0; i < mParticles.size(); ++i)
+    {
+        const glm::vec3 gradient = mVolumeGradients[i] / 6.0f;
+        denominator += mParticles[i].invMass * glm::dot(gradient, gradient);
+    }
+    if (denominator < kEpsilon)
+        return;
+
+    const f32 minusLambda = c / denominator;
+    for (u32 i = 0; i < mParticles.size(); ++i)
+    {
+        if (mParticles[i].invMass == 0.0f)
+            continue;
+        const glm::vec3 gradient = mVolumeGradients[i] / 6.0f;
+        mParticles[i].position -= minusLambda * mParticles[i].invMass * gradient;
+    }
+}
+
 void SoftBody::projectAttachments()
 {
     for (const LongRangeAttachment& attachment : mAttachments)
@@ -360,6 +494,7 @@ void SoftBody::projectAttachments()
 void SoftBody::determineContactPlanes(f32 dt)
 {
     mContactPlanes.assign(mParticles.size(), ContactPlane{});
+    mCandidateReactions.clear();
     if (!mCollisionScene || dt <= 0.0f || mParticles.empty())
         return;
 
@@ -377,6 +512,7 @@ void SoftBody::determineContactPlanes(f32 dt)
     mCollisionScene->queryAABB(bounds, mCollisionQuery, mCollisionCandidates);
     if (mCollisionCandidates.empty())
         return;
+    mCandidateReactions.assign(mCollisionCandidates.size(), CandidateReaction{});
 
     const SphereShape particleShape(mCollisionMargin);
     std::vector<ContactManifold>& manifolds = mCollisionManifolds;
@@ -394,20 +530,17 @@ void SoftBody::determineContactPlanes(f32 dt)
         particleTransform[3] = glm::vec4(particle.position, 1.0f);
 
         f32 deepest = -std::numeric_limits<f32>::max();
-        for (RigidBody* candidate : mCollisionCandidates)
+        for (u32 candidateIndex = 0; candidateIndex < mCollisionCandidates.size(); ++candidateIndex)
         {
+            RigidBody* candidate = mCollisionCandidates[candidateIndex];
             if (!candidate || !candidate->shape() || !candidate->enabled())
                 continue;
 
             manifolds.clear();
-            if (candidate->shape()->type() == ShapeType::Trimesh)
-            {
-                Narrowphase::convexTrimesh(
-                    particleShape, particleTransform,
-                    static_cast<const TrimeshShape&>(*candidate->shape()), candidate->transform(),
-                    manifolds, search);
-            }
-            else if (candidate->shape()->type() == ShapeType::Triangle)
+            // A bare Triangle (never a full Trimesh) is not a pair collideAll()
+            // dispatches on its own - it is thrown away between steps by
+            // whoever hands out candidates, so it needs the direct call.
+            if (candidate->shape()->type() == ShapeType::Triangle)
             {
                 ContactManifold manifold;
                 if (Narrowphase::sphereTriangle(
@@ -418,10 +551,8 @@ void SoftBody::determineContactPlanes(f32 dt)
             }
             else
             {
-                ContactManifold manifold;
-                if (Narrowphase::collide(particleShape, particleTransform, *candidate->shape(),
-                                         candidate->transform(), manifold, search))
-                    manifolds.push_back(manifold);
+                Narrowphase::collideAll(particleShape, particleTransform, *candidate->shape(),
+                                        candidate->transform(), manifolds, search);
             }
 
             for (const ContactManifold& manifold : manifolds)
@@ -446,12 +577,36 @@ void SoftBody::determineContactPlanes(f32 dt)
                     plane.friction = candidate->friction();
                     plane.restitution = candidate->restitution();
                     plane.active = true;
+                    plane.candidateIndex = candidateIndex;
                 }
             }
         }
     }
 }
 
+// Jolt/Physics/SoftBody/SoftBodyMotionProperties.cpp:700-824,
+// ApplyCollisionConstraintsAndUpdateVelocities(). Push-out, friction and
+// restitution below are that function's lines 731-781, ported line for
+// line; what follows here is its dynamic-body branch (751-795), which the
+// old solver never had - it always took the "body is not movable" branch
+// (797-814) regardless of what plane.body actually was.
+//
+// Jolt keeps every reaction in a per-collider CollidingShape accumulator
+// (mLinearVelocity/mAngularVelocity, delta from the body's velocity at the
+// start of the whole update) and only writes it back to the actual rigid
+// body once, in UpdateRigidBodyVelocities(), after every vertex and every
+// substep has contributed. mCandidateReactions/flushCandidateReactions()
+// mirror that, and for the same reason ContactSolver::applyOne() gives for
+// never calling RigidBody::applyImpulseAtPoint() from inside a solve:
+// setVelocity()/setAngularVelocity() do not wake a sleeping body on their
+// own, so accumulating across every substep and writing once means a soft
+// body resting on a settled crate does not reset its sleep counter every
+// substep forever. Waking happens explicitly, once, in
+// flushCandidateReactions() below - Jolt's own BodyInterface::
+// AddLinearAndAngularVelocity() (Jolt/Physics/Body/BodyInterface.cpp:640)
+// activates an inactive body exactly when the velocity it just received is
+// non-zero, which is the one moment a sleeping body actually needs waking:
+// a soft body landing on it for the first time.
 void SoftBody::applyContactPlanes(f32 dt)
 {
     if (!mCollisionScene || dt <= 0.0f || mContactPlanes.size() != mParticles.size())
@@ -487,21 +642,94 @@ void SoftBody::applyContactPlanes(f32 dt)
         const f32 normalVelocity = glm::dot(relativeVelocity, plane.normal);
         const glm::vec3 tangent = relativeVelocity - plane.normal * normalVelocity;
         const f32 tangentSpeed = glm::length(tangent);
-        if (tangentSpeed > kEpsilon && plane.friction > 0.0f)
-            particle.velocity -=
-                tangent * glm::min(plane.friction * projected / (tangentSpeed * dt), 1.0f);
 
-        // The whole normal component goes, separating or not - while the
-        // particle still reaches the plane, a resting pile's own constraint
-        // corrections keep generating small outward velocities, and letting
-        // those live is a sheet that jitters and glides instead of settling.
-        // Bounce comes back only through restitution, decided on the
-        // velocity as it stood before this substep's update.
-        particle.velocity -= plane.normal * normalVelocity;
+        RigidBody* dynamicBody = (mTwoWayCoupling && plane.body && plane.body->isDynamic())
+                                     ? mCollisionCandidates[plane.candidateIndex]
+                                     : nullptr;
+
+        if (!dynamicBody)
+        {
+            if (tangentSpeed > kEpsilon && plane.friction > 0.0f)
+                particle.velocity -=
+                    tangent * glm::min(plane.friction * projected / (tangentSpeed * dt), 1.0f);
+
+            // The whole normal component goes, separating or not - while the
+            // particle still reaches the plane, a resting pile's own
+            // constraint corrections keep generating small outward
+            // velocities, and letting those live is a sheet that jitters and
+            // glides instead of settling. Bounce comes back only through
+            // restitution, decided on the velocity as it stood before this
+            // substep's update.
+            particle.velocity -= plane.normal * normalVelocity;
+            const f32 previousNormalVelocity =
+                glm::dot(particle.previousVelocity - colliderVelocity, plane.normal);
+            if (previousNormalVelocity < restitutionThreshold)
+                particle.velocity -= plane.restitution * previousNormalVelocity * plane.normal;
+            continue;
+        }
+
+        // Reference lines 761-784: dv is friction + full normal removal +
+        // restitution, exactly the three terms above, only not yet applied -
+        // a movable collider does not simply absorb them, it shares them
+        // through the contact's effective mass.
+        glm::vec3 dv(0.0f);
+        if (tangentSpeed > kEpsilon && plane.friction > 0.0f)
+            dv += tangent * glm::min(plane.friction * projected / (tangentSpeed * dt), 1.0f);
+        dv += plane.normal * normalVelocity;
         const f32 previousNormalVelocity =
             glm::dot(particle.previousVelocity - colliderVelocity, plane.normal);
         if (previousNormalVelocity < restitutionThreshold)
-            particle.velocity -= plane.restitution * previousNormalVelocity * plane.normal;
+            dv += plane.restitution * previousNormalVelocity * plane.normal;
+
+        // Reference lines 765-767: w2 is the collider's own contribution to
+        // the effective inverse mass at this contact point, zero for a
+        // static/kinematic body (excluded above) and the usual
+        // inverseMass + (r x n)^T I^-1 (r x n) for a dynamic one.
+        const glm::vec3 arm = particle.position - dynamicBody->position();
+        const glm::vec3 armCrossNormal = glm::cross(arm, plane.normal);
+        const f32 w2 = dynamicBody->inverseMass() +
+                      glm::dot(armCrossNormal,
+                               dynamicBody->inverseInertiaTensorWorld() * armCrossNormal);
+        const f32 w1PlusW2 = particle.invMass + w2;
+        if (w1PlusW2 < kEpsilon)
+            continue;
+
+        const glm::vec3 impulse = dv / w1PlusW2;
+        particle.velocity -= impulse * particle.invMass;
+
+        CandidateReaction& reaction = mCandidateReactions[plane.candidateIndex];
+        reaction.linearVelocity += impulse * dynamicBody->inverseMass();
+        reaction.angularVelocity +=
+            dynamicBody->inverseInertiaTensorWorld() * glm::cross(arm, impulse);
+        reaction.touched = true;
+    }
+}
+
+// Jolt/Physics/SoftBody/SoftBodyMotionProperties.cpp:920-932,
+// UpdateRigidBodyVelocities() - the reaction accumulated in
+// mCandidateReactions across every substep of the step, added to whatever
+// velocity the body has right now. Called once per step(), after the
+// substep loop, not once per substep: the reference batches for the same
+// reason - a body wanting the full step's momentum change at once, and a
+// contact list that only needs building once regardless of how many
+// substeps consume it.
+void SoftBody::flushCandidateReactions()
+{
+    for (u32 i = 0; i < mCandidateReactions.size(); ++i)
+    {
+        const CandidateReaction& reaction = mCandidateReactions[i];
+        if (!reaction.touched)
+            continue;
+        RigidBody* body = mCollisionCandidates[i];
+        if (!body || !body->isDynamic())
+            continue;
+        const glm::vec3 velocity = body->velocity() + reaction.linearVelocity;
+        const glm::vec3 angularVelocity = body->angularVelocity() + reaction.angularVelocity;
+        body->setVelocity(velocity);
+        body->setAngularVelocity(angularVelocity);
+        if (!body->awake() &&
+            (glm::dot(velocity, velocity) > kEpsilon || glm::dot(angularVelocity, angularVelocity) > kEpsilon))
+            body->setAwake(true);
     }
 }
 
@@ -535,10 +763,13 @@ void SoftBody::step(f32 dt, u32 substeps)
         predict(h);
         projectDihedralBendConstraints(h);
         projectDistanceConstraints(h);
+        projectVolumeConstraint(h);
         projectAttachments();
         updateVelocities(h);
         applyContactPlanes(h);
     }
+    if (mTwoWayCoupling)
+        flushCandidateReactions();
 
     // Jolt clamps vertex velocity at the end of a soft-body update. A dense
     // constraint graph can otherwise turn one large positional correction

@@ -3,6 +3,7 @@
 #include "panels/AssetsPanel.h"
 
 #include "AssetManager.h"
+#include "ByteArray.h"
 #include "EditorApplication.h"
 #include "Engine.h"
 #include "FileSystem.h"
@@ -11,7 +12,12 @@
 #include "Material.h"
 #include "Log.h"
 #include "MaterialManager.h"
+#include "Md2Loader.h"
+#include "Md3Loader.h"
 #include "MeshRenderer.h"
+#include "MorphAnimation.h"
+#include "MorphAnimationIO.h"
+#include "MorphRenderer.h"
 #include "Pixmap.h"
 #include "Prefab.h"
 #include "Scene.h"
@@ -122,7 +128,19 @@ bool isMeshAsset(const std::string& extension)
 {
     return extension == "obj" || extension == "fbx" || extension == "gltf" || extension == "glb" ||
           extension == "rmesh" || extension == "rstm" || extension == "mesh" ||
-          extension == "b3d" || extension == "3ds" || extension == "ms3d";
+          extension == "b3d" || extension == "3ds" || extension == "ms3d" ||
+          extension == "md2" || extension == "md3";
+}
+
+// MD2/MD3 carry per-vertex ("morph") animation instead of a skeleton -
+// Md2Loader/Md3Loader decode it into a MorphKeyframes (and, for MD3, a
+// MorphTags) alongside the base MeshData, and the Import flow below attaches
+// a MorphRenderer already pointed at the saved .rvan instead of leaving the
+// mesh static. Every other isMeshAsset() extension goes through
+// Assets().importMeshFileData() and never touches MorphRenderer at all.
+bool isMorphMeshAsset(const std::string& extension)
+{
+    return extension == "md2" || extension == "md3";
 }
 
 // Radion's own format - already the engine's native representation, so
@@ -153,6 +171,92 @@ bool removeLegacyMaterialSidecar(const std::string& materialOutput)
     }
     Log::info("AssetsPanel: removed legacy material sidecar '%s'", legacy.string().c_str());
     return true;
+}
+
+// Quake 2's own player-model frame layout (stand/run/attack/...) - a
+// convention every id Software player MD2 (and most fan reskins built on the
+// same skeleton-less rig) follows, but nothing the MD2 format itself
+// records. Never applied unless the Import popup's checkbox asks for it, and
+// only meant for player-shaped models - a monster or weapon MD2 has its own,
+// different frame count and this table will not match it.
+void addQuake2PlayerClips(MorphAnimator& animator)
+{
+    struct Quake2Clip
+    {
+        const char* name;
+        s32 first, last;
+        bool loop;
+    };
+    static const Quake2Clip clips[] = {
+        {"stand", 0, 39, true},          {"run", 40, 45, true},
+        {"attack", 46, 53, false},       {"pain1", 54, 57, false},
+        {"pain2", 58, 61, false},        {"pain3", 62, 65, false},
+        {"jump", 66, 71, false},         {"flip", 72, 83, false},
+        {"salute", 84, 94, false},       {"taunt", 95, 111, false},
+        {"wave", 112, 122, false},       {"point", 123, 134, false},
+        {"crouch_stand", 135, 153, true}, {"crouch_walk", 154, 159, true},
+        {"crouch_attack", 160, 168, false}, {"crouch_pain", 169, 172, false},
+        {"crouch_death", 173, 177, false}, {"death1", 178, 183, false},
+        {"death2", 184, 189, false},      {"death3", 190, 197, false},
+    };
+    for (const Quake2Clip& clip : clips)
+        animator.addClip(clip.name, clip.first, clip.last, 10.0f, clip.loop);
+}
+
+// Quake III's animation.cfg - the id-format convention MD3Loader.cpp:78-96
+// (MORPH_ANIMATION_PLAN.md's step 6) points at instead of guessing MD3
+// clips: "firstFrame numFrames loopingFrames fps // NAME" per line, NAME
+// taken from the trailing comment since the format has no name field of its
+// own. loopingFrames > 0 marks the clip as looping (id's engine uses it to
+// blend the last few frames back into the first; this port only keeps the
+// loop flag, same simplification MorphClip's own loop bool already makes for
+// every other format). Blank lines, comment-only lines and the sex/
+// footsteps directives above the frame table are silently skipped - none of
+// them are a four-number frame line.
+bool loadMd3AnimationCfg(const std::string& path, std::vector<MorphClip>& outClips)
+{
+    ByteArray file = FileSystem::getSingleton().readBinary(path);
+    if (file.empty())
+        return false;
+
+    std::string text(reinterpret_cast<const char*>(file.data()), file.size());
+    usize lineStart = 0;
+    while (lineStart <= text.size())
+    {
+        usize lineEnd = text.find('\n', lineStart);
+        if (lineEnd == std::string::npos)
+            lineEnd = text.size();
+        std::string line = text.substr(lineStart, lineEnd - lineStart);
+        lineStart = lineEnd + 1;
+
+        const usize commentAt = line.find("//");
+        std::string name = commentAt != std::string::npos ? line.substr(commentAt + 2) : std::string();
+        std::string data = commentAt != std::string::npos ? line.substr(0, commentAt) : line;
+
+        s32 first = 0, count = 0, looping = 0;
+        f32 fps = 0.0f;
+        if (std::sscanf(data.c_str(), "%d %d %d %f", &first, &count, &looping, &fps) != 4 || count <= 0 ||
+            fps <= 0.0f)
+            continue;
+
+        // Trim the comment's own leading/trailing whitespace - the file
+        // aligns NAME with tabs, not a single space.
+        usize nameBegin = name.find_first_not_of(" \t\r");
+        usize nameEndPos = name.find_last_not_of(" \t\r");
+        name = nameBegin == std::string::npos ? std::string()
+                                              : name.substr(nameBegin, nameEndPos - nameBegin + 1);
+        if (name.empty())
+            continue;
+
+        MorphClip clip;
+        clip.name = name;
+        clip.first = first;
+        clip.last = first + count - 1;
+        clip.fps = fps;
+        clip.loop = looping > 0;
+        outClips.push_back(std::move(clip));
+    }
+    return !outClips.empty();
 }
 
 // A saved GameObject subtree (Prefab::saveToFile()'s own format) - reading
@@ -671,10 +775,10 @@ void AssetsPanel::drawDeletePopup()
     ImGui::TextWrapped("This deletes the file from disk. The editor's undo cannot bring it back, "
                        "and any scene still pointing at it will fail to load its mesh.");
 
-    // A mesh asset never travels alone: the .material and .rskel written
-    // beside it are useless without it and would otherwise be left behind as
-    // orphans nobody remembers deleting.
-    static const char* const companions[] = {".material", ".rskel"};
+    // A mesh asset never travels alone: the .material, .rskel and .rvan
+    // written beside it are useless without it and would otherwise be left
+    // behind as orphans nobody remembers deleting.
+    static const char* const companions[] = {".material", ".rskel", ".rvan"};
     const std::string base = FileSystem::withoutExtension(target);
     std::vector<std::string> extras;
     if (isMeshAsset(FileSystem::extensionOf(mDeletePath)) ||
@@ -760,13 +864,30 @@ void AssetsPanel::drawImportPopup()
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Triangle budget per split submesh.");
     ImGui::EndDisabled();
+    if (extensionOf(mImportPath) == "md2")
+    {
+        ImGui::Checkbox("Add standard Quake 2 player clips", &mImportAddQuake2PlayerClips);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("MD2 carries no clip data of its own - this is Quake 2's own "
+                              "player-model frame layout (stand 0-39, run 40-45, attack 46-53, "
+                              "...), a convention that only matches a player-shaped model with "
+                              "198 frames in that order. Leave off for a monster/weapon MD2 or "
+                              "any custom export - MorphRenderer's inspector adds clips by hand "
+                              "just as well.");
+    }
     if (!isNativeMeshAsset(extensionOf(mImportPath)) || mImportOptimize || mImportSplit)
     {
         const std::string outputBase = importOutputBase();
-        ImGui::TextWrapped("Writes %s.rmesh (+ .material, + .rskel if rigged). That is the asset "
-                          "the scene refers to; the source is only read here. Change the source "
-                          "and import it again.",
-                          outputBase.c_str());
+        if (isMorphMeshAsset(extensionOf(mImportPath)))
+            ImGui::TextWrapped("Writes %s.rmesh (+ .material, + .rvan for the per-vertex "
+                              "animation). That is the asset the scene refers to; the source is "
+                              "only read here. Change the source and import it again.",
+                              outputBase.c_str());
+        else
+            ImGui::TextWrapped("Writes %s.rmesh (+ .material, + .rskel if rigged). That is the asset "
+                              "the scene refers to; the source is only read here. Change the source "
+                              "and import it again.",
+                              outputBase.c_str());
     }
     ImGui::Separator();
 
@@ -794,8 +915,25 @@ void AssetsPanel::drawImportPopup()
         // (regenerate normals/tangents/planar UV) against the exact data
         // this object's mesh came from - a MeshDesc is just "File, this
         // path", nowhere to keep an edit that only lives in memory.
+        //
+        // MD2/MD3 are the one case with no MeshImporter behind
+        // importMeshFileData() at all - these formats carry per-vertex
+        // ("morph") animation, which MeshData has no field for, so
+        // Md2Loader/Md3Loader are called directly instead and hand back a
+        // MorphKeyframes (and, for MD3, a MorphTags) alongside the mesh.
+        const std::string morphExtension = extensionOf(mImportPath);
+        const bool isMorphSource = isMorphMeshAsset(morphExtension);
         MeshData meshData;
-        if (!Assets().importMeshFileData(mImportPath, meshData))
+        MorphKeyframes morphKeyframes;
+        MorphTags morphTags;
+        const std::string resolvedSourcePath =
+            resolvedMeshPath.empty() ? app().assetBrowserRoot() + "/" + mImportPath : resolvedMeshPath;
+        const bool imported =
+            isMorphSource ? (morphExtension == "md2" ? Md2Loader::load(resolvedSourcePath, meshData, morphKeyframes)
+                                                     : Md3Loader::load(resolvedSourcePath, meshData,
+                                                                       morphKeyframes, morphTags))
+                          : Assets().importMeshFileData(mImportPath, meshData);
+        if (!imported)
         {
             Log::error("AssetsPanel: failed to import mesh '%s'", mImportPath.c_str());
             app().toasts().error("Could not import " + FileSystem::fileName(mImportPath));
@@ -832,6 +970,11 @@ void AssetsPanel::drawImportPopup()
             // import options.
             const bool foreignSource = !isNativeMeshAsset(extensionOf(mImportPath));
             std::string recipePath = mImportPath;
+            // What the MorphRenderer attached below plays - Quake2's
+            // convention (opted into) or an animation.cfg found beside the
+            // source, decided once here rather than re-derived a second time
+            // down at object creation.
+            std::vector<MorphClip> importedMorphClips;
             if (foreignSource || mImportOptimize || mImportSplit)
             {
                 const std::string outputBase = importOutputBase();
@@ -854,7 +997,85 @@ void AssetsPanel::drawImportPopup()
                     }
                 }
 
-                if (!Assets().saveMesh(meshData, meshOutput, skeletonOutput))
+                // Renamed before the save below, not after: saveMesh() now
+                // writes the .material sidecar itself, straight from
+                // meshData.materials, so whatever name is on a material at
+                // that point is the name the file gets. Doing this first
+                // means that single write already carries the de-duplicated
+                // names, instead of writing them once under their raw
+                // importer names and again a moment later under these.
+                const std::string stem = FileSystem::baseName(meshOutput);
+                std::vector<std::string> used;
+                u32 counter = 0;
+                for (Material& material : meshData.materials)
+                {
+                    const bool unnamed =
+                        material.name.empty() || material.name == " -- default --";
+                    bool clash = false;
+                    if (!unnamed)
+                        for (const std::string& name : used)
+                            if (name == material.name)
+                            {
+                                clash = true;
+                                break;
+                            }
+                    if (unnamed || clash)
+                    {
+                        std::string candidate;
+                        do
+                        {
+                            candidate = stem + "_" + std::to_string(counter++);
+                            clash = false;
+                            for (const std::string& name : used)
+                                if (name == candidate)
+                                {
+                                    clash = true;
+                                    break;
+                                }
+                        } while (clash);
+                        material.name = candidate;
+                        material.nameHash = hashName(material.name.c_str());
+                    }
+                    used.push_back(material.name);
+                }
+
+                // The .rvan is written before the .rmesh that links to it -
+                // same ordering saveMesh() itself already follows for
+                // skeletonOutput above - so a failed morph write is caught
+                // before the mesh commits to a MorphLink naming a file that
+                // was never saved.
+                std::string morphOutput;
+                if (isMorphSource && morphKeyframes.frameCount() > 0)
+                {
+                    morphOutput = outputBase + ".rvan";
+                    if (morphExtension == "md2" && mImportAddQuake2PlayerClips)
+                    {
+                        MorphAnimator temporaryAnimator;
+                        addQuake2PlayerClips(temporaryAnimator);
+                        for (const auto& [name, clip] : temporaryAnimator.clips())
+                            importedMorphClips.push_back(clip);
+                    }
+                    else if (morphExtension == "md3")
+                    {
+                        const std::string cfgPath = FileSystem::withoutExtension(resolvedSourcePath) +
+                                                    ".animation.cfg";
+                        if (!loadMd3AnimationCfg(cfgPath, importedMorphClips))
+                            loadMd3AnimationCfg(FileSystem::directoryOf(resolvedSourcePath) +
+                                                    "animation.cfg",
+                                                importedMorphClips);
+                    }
+                    if (!RadionMorphAnimationIO::saveMorphAnimation(morphOutput, morphKeyframes, morphTags,
+                                                                    importedMorphClips))
+                    {
+                        Log::error("AssetsPanel: could not write morph animation '%s'",
+                                  morphOutput.c_str());
+                        app().toasts().warning("Could not write " + FileSystem::fileName(morphOutput) +
+                                               " - importing without vertex animation");
+                        morphOutput.clear();
+                    }
+                }
+
+                if (!Assets().saveMesh(meshData, meshOutput, skeletonOutput, morphOutput))
                 {
                     Log::error("AssetsPanel: could not write '%s' - the object will still be "
                                "created, but the scene cannot refer to it",
@@ -865,50 +1086,10 @@ void AssetsPanel::drawImportPopup()
                 else
                 {
                     recipePath = meshOutput;
-                    const std::string stem = FileSystem::baseName(meshOutput);
-                    std::vector<std::string> used;
-                    u32 counter = 0;
-                    for (Material& material : meshData.materials)
-                    {
-                        const bool unnamed =
-                            material.name.empty() || material.name == " -- default --";
-                        bool clash = false;
-                        if (!unnamed)
-                            for (const std::string& name : used)
-                                if (name == material.name)
-                                {
-                                    clash = true;
-                                    break;
-                                }
-                        if (unnamed || clash)
-                        {
-                            std::string candidate;
-                            do
-                            {
-                                candidate = stem + "_" + std::to_string(counter++);
-                                clash = false;
-                                for (const std::string& name : used)
-                                    if (name == candidate)
-                                    {
-                                        clash = true;
-                                        break;
-                                    }
-                            } while (clash);
-                            material.name = candidate;
-                            material.nameHash = hashName(material.name.c_str());
-                        }
-                        used.push_back(material.name);
-                    }
-                    if (!meshData.materials.empty() &&
-                        !MaterialManager::getSingleton().save(
-                            materialOutput, Assets().materialsForSidecar(meshData)))
-                    {
-                        Log::error("AssetsPanel: could not write '%s'", materialOutput.c_str());
-                        app().toasts().warning("Could not write " +
-                                               FileSystem::fileName(materialOutput));
-                    }
-                    else if (!meshData.materials.empty() &&
-                             !removeLegacyMaterialSidecar(materialOutput))
+                    // saveMesh() already wrote materialOutput from
+                    // meshData.materials (renamed above) through
+                    // materialsForSidecar() internally.
+                    if (!meshData.materials.empty() && !removeLegacyMaterialSidecar(materialOutput))
                     {
                         app().toasts().warning("Converted material was saved, but the legacy .mat "
                                                "sidecar could not be removed");
@@ -941,6 +1122,47 @@ void AssetsPanel::drawImportPopup()
                     object->setScale(glm::vec3(mImportScale));
                     MeshRenderer* renderer = object->addComponent<MeshRenderer>();
                     renderer->setMesh(mesh);
+
+                    // Two ways a MorphRenderer belongs here: this Import just
+                    // decoded fresh keyframes (isMorphSource), or the file
+                    // being Loaded is already a converted .rmesh that names
+                    // a .rvan through its own MorphLink chunk (a previous
+                    // MD2/MD3 Import, reopened) - readRadionMeshMorphLink()
+                    // is the cheap read for exactly that second case.
+                    const MorphKeyframes* keyframesToApply = nullptr;
+                    const MorphTags* tagsToApply = nullptr;
+                    MorphKeyframes loadedKeyframes;
+                    MorphTags loadedTags;
+                    std::vector<MorphClip> clipsToApply;
+                    if (isMorphSource && morphKeyframes.frameCount() > 0)
+                    {
+                        keyframesToApply = &morphKeyframes;
+                        tagsToApply = &morphTags;
+                        clipsToApply = importedMorphClips;
+                    }
+                    else if (isNativeMeshAsset(morphExtension))
+                    {
+                        std::string linkedMorph;
+                        const std::string resolvedRecipe = FileSystem::getSingleton().resolve(recipePath);
+                        if (readRadionMeshMorphLink(resolvedRecipe.empty() ? recipePath : resolvedRecipe,
+                                                    linkedMorph) &&
+                            !linkedMorph.empty() &&
+                            RadionMorphAnimationIO::loadMorphAnimation(linkedMorph, loadedKeyframes,
+                                                                       loadedTags, clipsToApply))
+                        {
+                            keyframesToApply = &loadedKeyframes;
+                            tagsToApply = &loadedTags;
+                        }
+                    }
+                    if (keyframesToApply)
+                    {
+                        MorphRenderer* morphRenderer = object->addComponent<MorphRenderer>();
+                        morphRenderer->setKeyframes(*keyframesToApply, *tagsToApply);
+                        for (const MorphClip& clip : clipsToApply)
+                            morphRenderer->animator().addClip(clip.name, clip.first, clip.last, clip.fps,
+                                                              clip.loop);
+                    }
+
                     app().scene().update(0.0f);
                     app().selection().select(object->id());
                     // Submesh indices only mean anything against the mesh
@@ -1457,15 +1679,9 @@ void AssetsPanel::onImGui()
                 return;
             }
 
+            // saveMesh() already wrote outputBase + ".material" from
+            // meshData.materials through materialsForSidecar() internally.
             const std::string materialOutput = outputBase + ".material";
-            if (!meshData.materials.empty() &&
-                !MaterialManager::getSingleton().save(materialOutput,
-                                                      Assets().materialsForSidecar(meshData)))
-            {
-                Log::error("AssetsPanel: could not write material '%s'", materialOutput.c_str());
-                app().toasts().error("Could not write " + FileSystem::fileName(materialOutput));
-                return;
-            }
             if (!meshData.materials.empty() && !removeLegacyMaterialSidecar(materialOutput))
                 app().toasts().warning("Converted material was saved, but the legacy .mat sidecar "
                                        "could not be removed");
@@ -1596,7 +1812,14 @@ void AssetsPanel::onImGui()
                 mImportScale = 1.0f;
                 mImportPending = true;
             }
-            if (!isNativeMeshAsset(extension) && ImGui::MenuItem(ICON_MDI_SWAP_HORIZONTAL " Convert"))
+            // Convert only ever calls Assets().importMeshFileData(), which
+            // has no MeshImporter registered for md2/md3 - Import above is
+            // the one action that actually knows to call Md2Loader/
+            // Md3Loader instead, so Convert stays hidden for them rather
+            // than offering an action that would silently drop the morph
+            // data and log a confusing failure.
+            if (!isNativeMeshAsset(extension) && !isMorphMeshAsset(extension) &&
+                ImGui::MenuItem(ICON_MDI_SWAP_HORIZONTAL " Convert"))
                 convert();
             if (animatable && ImGui::MenuItem(ICON_MDI_RUN " Generate Animation"))
                 generateAnimation(true);

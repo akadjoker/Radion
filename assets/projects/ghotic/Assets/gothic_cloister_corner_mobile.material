@@ -1,0 +1,32 @@
+material "LavaRC_Material_u1_v1"
+{
+    flags [CastShadow, ReceiveShadow, Lit]
+    blendMode Opaque
+    cullMode Back
+
+    properties
+    {
+        baseColor (1, 1, 1, 1)
+        emissive (0, 0, 0, 1)
+        surface (1, 0, 0.5, 1)
+        uvTransform (1, 1, 0, 0)
+        uvAnim (0, 0, 0, 0)
+        sequence (0, 0, 0, 0)
+        custom0 (0, 0, 0, 0)
+        custom1 (0, 0.05, 0, 0)
+    }
+
+    textures
+    {
+        texture "Albedo"
+        {
+            slot Albedo
+            type Static
+            file "gothic_cloister_corner_mobile_textures/embedded_43745900.jpg"
+            filter Anisotropic
+            wrap Repeat
+            generateMips true
+        }
+    }
+}
+

@@ -7,6 +7,7 @@
 
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
+#include <limits>
 #include <vector>
 
 namespace Radion
@@ -105,6 +106,14 @@ public:
     // Nearest triangle along the ray, or false. `t` is the ray distance.
     bool raycast(const Ray& ray, RayHit& out) const;
 
+    // Same, but never considers a hit past `maxDistance` - and, since that
+    // bound seeds the running nearest-hit distance before the tree is
+    // walked at all, a node whose own entry point is already farther than
+    // it is skipped without visiting its triangles or descending into its
+    // children. A short-range query (a shot with a modest max_distance)
+    // against a level far larger than that range is what this is for.
+    bool raycast(const Ray& ray, f32 maxDistance, RayHit& out) const;
+
     // Swept ellipsoid from `center` with half-extents `radii`, moved by
     // `velocity` - the CollideAndSlide primitive. Unit radii everywhere is a
     // plain swept sphere. Returns the earliest contact, if any.
@@ -155,7 +164,7 @@ private:
     bool nodeSplittable(const Node& node) const;
 
     void collectInternal(u32 nodeIndex, const AABB& region, std::vector<u32>& out) const;
-    void raycastNode(u32 nodeIndex, const Ray& ray, RayHit& best, bool& hit) const;
+    void raycastNode(u32 nodeIndex, const Ray& ray, f32& bestT, RayHit& best, bool& hit) const;
     void sweepNode(u32 nodeIndex, const AABB& sweptBounds, const glm::vec3& center,
                    const glm::vec3& radii, const glm::vec3& invRadii, const glm::vec3& velocity,
                    f32& bestT, SweepHit& out, bool& hit, u32& visited) const;

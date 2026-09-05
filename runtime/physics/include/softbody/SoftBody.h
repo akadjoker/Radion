@@ -66,6 +66,59 @@ public:
         f32 maxDistance = 0.0f;
     };
 
+    // Not a port: no reference on disk carries a single global XPBD volume
+    // constraint over a closed shell (Jolt's Physics/SoftBody::Volume is a
+    // per-tetrahedron constraint over an actual tet mesh - a different
+    // representation than the triangle shell buildFromMesh() builds; Bullet
+    // has no working equivalent either - see the audit for both). Built here
+    // from the XPBD paper's own constraint pattern (Macklin, Muller,
+    // Chentanez, "XPBD: Position-Based Simulation of Compliant Constrained
+    // Dynamics", 2016): one scalar constraint, one Lagrange multiplier, same
+    // shape as DistanceConstraint above just with N gradients instead of 2.
+    // The rest-volume identity itself (signed volume of a closed mesh is the
+    // sum over every triangle of the tetrahedron it forms with the origin,
+    // independent of where the origin actually is because the mesh is
+    // closed) is standard vector calculus, not anyone's engine code.
+    struct VolumeConstraint
+    {
+        std::vector<u32> triangles; // 3 indices per triangle, into mParticles
+        f32 restVolume = 0.0f;
+        f32 compliance = 0.0f;
+        bool active = false;
+    };
+
+    // Fails (returns false, logs a warning, leaves any previous volume
+    // constraint untouched) unless every edge of the given triangle list is
+    // shared by exactly two triangles - an open sheet must never quietly
+    // start inflating. `indices` is the same triangle list buildFromMesh()
+    // takes; call after setParticles() has the rest pose in place, same as
+    // buildFromMesh() itself.
+    bool buildVolumeConstraint(const u32* indices, u32 indexCount, f32 compliance);
+    void clearVolumeConstraint();
+    bool hasVolumeConstraint() const
+    {
+        return mVolumeConstraint.active;
+    }
+    // Multiplies the rest volume the constraint targets: 1 holds it, above
+    // inflates (a balloon still being filled), below collapses it inward.
+    void setPressure(f32 pressure)
+    {
+        mPressure = glm::max(pressure, 0.0f);
+    }
+    f32 pressure() const
+    {
+        return mPressure;
+    }
+    // Six times the signed volume the constraint currently measures, divided
+    // back down - what the inspector reads to show a live number next to
+    // the rest volume, and what worstStretch() is for the distance
+    // constraints.
+    f32 currentVolume() const;
+    f32 restVolume() const
+    {
+        return mVolumeConstraint.restVolume;
+    }
+
     // A read-only view of determineContactPlanes()'s own per-particle
     // result - whether a particle is resting against something as of the
     // last step(), and against what. Lets a caller (a blood splash marking
@@ -182,6 +235,19 @@ public:
     {
         mCollisionMargin = glm::max(margin, 0.0f);
     }
+    // Off by default: a decorative curtain has no business pushing a crate
+    // around, and every particle-contact substep on a dynamic collider pays
+    // one extra effective-mass solve and one deferred velocity write per
+    // step when this is on. See applyContactPlanes()'s own comment for why
+    // the reaction is batched once per step rather than applied live.
+    void setTwoWayCoupling(bool enabled)
+    {
+        mTwoWayCoupling = enabled;
+    }
+    bool twoWayCoupling() const
+    {
+        return mTwoWayCoupling;
+    }
     u32 particleCount() const
     {
         return static_cast<u32>(mParticles.size());
@@ -225,25 +291,49 @@ private:
         f32 friction = 0.0f;
         f32 restitution = 0.0f;
         bool active = false;
+        // Index into mCollisionCandidates/mCandidateReactions - which shared
+        // accumulator this particle's reaction adds into. Undefined when
+        // body is null.
+        u32 candidateIndex = 0;
+    };
+
+    // One accumulated velocity change per candidate body touched this step,
+    // exactly as Jolt's CollidingShape::mLinearVelocity/mAngularVelocity -
+    // see applyContactPlanes()'s comment for why this exists instead of
+    // calling into the body every substep.
+    struct CandidateReaction
+    {
+        glm::vec3 linearVelocity{0.0f};
+        glm::vec3 angularVelocity{0.0f};
+        bool touched = false;
     };
 
     void predict(f32 dt);
     void projectDistanceConstraints(f32 dt);
     void projectDihedralBendConstraints(f32 dt);
+    void projectVolumeConstraint(f32 dt);
     void projectAttachments();
     void determineContactPlanes(f32 dt);
     void applyContactPlanes(f32 dt);
     void updateVelocities(f32 dt);
+    void flushCandidateReactions();
 
     std::vector<Particle> mParticles;
     std::vector<DistanceConstraint> mConstraints;
     std::vector<DihedralBendConstraint> mBendConstraints;
     std::vector<LongRangeAttachment> mAttachments;
+    VolumeConstraint mVolumeConstraint;
+    f32 mPressure = 1.0f;
+    // Reused every substep by projectVolumeConstraint() so holding a closed
+    // mesh at rest allocates nothing once warmed up - one gradient per
+    // vertex the volume constraint touches, indexed the same as mParticles.
+    std::vector<glm::vec3> mVolumeGradients;
     std::vector<ContactPlane> mContactPlanes;
     const Radion::Scene* mCollisionScene = nullptr;
     QueryFilter mCollisionQuery;
     std::vector<RigidBody*> mCollisionCandidates;
     std::vector<ContactManifold> mCollisionManifolds;
+    std::vector<CandidateReaction> mCandidateReactions;
     glm::vec3 mGravity{0.0f, -9.81f, 0.0f};
     glm::vec3 mWind{0.0f};
     // Equivalent to Jolt's default linear damping of 0.1 / second:
@@ -251,6 +341,7 @@ private:
     f32 mDamping = 0.9048374f;
     f32 mMaxLinearVelocity = 500.0f;
     f32 mCollisionMargin = 0.01f;
+    bool mTwoWayCoupling = false;
 };
 
 } // namespace Radion::Physics

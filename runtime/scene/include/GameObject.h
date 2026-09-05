@@ -335,6 +335,7 @@ private:
     mutable bool mGlobalDirty = false;
     bool mPreviousGlobalTransformValid = false;
     bool mDynamicBoundsQueued = false;
+    bool mColliderShapeDirtyQueued = false;
     bool mPendingDestroyQueued = false;
 };
 

@@ -1,0 +1,20 @@
+{
+    "activeScene": "",
+    "assetRoot": "Assets",
+    "format": "radion-project",
+    "name": "zombie_encounter",
+    "scenes": [],
+    "searchPaths": [
+        "/media/projectos/projects/cpp/Radion/assets/projects/zombie_encounter/Assets",
+        "/media/projectos/projects/cpp/radion-examples/assets",
+        "/media/projectos/projects/cpp/radion-examples/assets/city",
+        "/media/projectos/projects/cpp/radion-examples/assets/city/textures",
+        "/media/projectos/projects/cpp/radion-examples/assets/models/zombie",
+        "/media/projectos/projects/cpp/radion-examples/assets/models/zombie/model_textures",
+        "/media/projectos/projects/cpp/radion-examples/assets/models/soldier",
+        "/media/projectos/projects/cpp/radion-examples/assets/models/soldier/textures",
+        "/media/projectos/projects/cpp/radion-examples/assets/textures",
+        "/media/projectos/projects/cpp/radion-examples/assets/shaders"
+    ],
+    "version": 1
+}

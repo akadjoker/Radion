@@ -146,7 +146,7 @@ ScriptVM::ScriptVM()
     mVM->register_lib(&zen::zen_lib_json);
     mVM->register_lib(&zen::zen_lib_net);
     mVM->register_lib(&zen::zen_lib_http);
-    mVM->register_lib(&ScriptModule::get());
+    mVM->open_lib(&ScriptModule::get());
 }
 
 ScriptVM::~ScriptVM()

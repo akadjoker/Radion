@@ -1,0 +1,12 @@
+{
+    "activeScene": "Scenes/NewScene2.scene.json",
+    "assetRoot": "Assets",
+    "format": "radion-project",
+    "name": "zombies",
+    "scenes": [
+        "Scenes/NewScene.scene.json",
+        "Scenes/NewScene2.scene.json"
+    ],
+    "searchPaths": [],
+    "version": 1
+}

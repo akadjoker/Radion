@@ -146,6 +146,11 @@ private:
     bool mImportOptimize = false; // merge submeshes that share a material, cuts draw calls
     bool mImportSplit = false; // break oversized submeshes into spatially local pieces for the BVH
     int mImportSplitTriangles = 4000;
+    // MD2 only: the format carries no clip data at all - these are Quake 2's
+    // own player-model convention (stand/run/attack/...), offered here
+    // rather than assumed, since a custom MD2 export is free to use a
+    // completely different frame layout. Off by default.
+    bool mImportAddQuake2PlayerClips = false;
     void drawImportPopup();
     std::string importOutputBase();
 

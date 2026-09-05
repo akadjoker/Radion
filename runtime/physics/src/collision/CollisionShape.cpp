@@ -34,6 +34,22 @@ void CollisionShape::project(const glm::mat4& transform, const glm::vec3& axis, 
     maximum = glm::dot(axis, support(transform, axis));
 }
 
+bool CollisionShape::isDynamicSafe(const CollisionShape* shape)
+{
+    if (!shape)
+        return true;
+    if (shape->type() == ShapeType::Trimesh || shape->type() == ShapeType::Plane)
+        return false;
+    if (shape->type() == ShapeType::Compound)
+    {
+        const CompoundShape& compound = *static_cast<const CompoundShape*>(shape);
+        for (u32 i = 0; i < compound.childCount(); ++i)
+            if (!isDynamicSafe(compound.childAt(i).shape))
+                return false;
+    }
+    return true;
+}
+
 // ------------------------------------------------------------------- sphere
 
 SphereShape::SphereShape(f32 radius) : mRadius(glm::max(radius, 0.0f))
@@ -1109,6 +1125,121 @@ void ConvexHullShape::debugDraw(const glm::mat4& transform, Color color) const
             glm::vec3(transform * glm::vec4(mVertices[edge.getTargetVertex()], 1.0f));
         DebugDraw().line(a, b, color);
     }
+}
+
+// -------------------------------------------------------------- compound
+
+namespace
+{
+
+// Exact for Sphere/Box/Capsule. Trimesh and ConvexHull have no closed-form
+// volume worth deriving here, so they fall back to their local AABB's volume
+// - close enough to split a compound's mass between children, wrong as an
+// actual mass property if a caller ever read it for anything else.
+f32 shapeVolume(const CollisionShape& shape)
+{
+    switch (shape.type())
+    {
+    case ShapeType::Sphere:
+    {
+        const f32 radius = static_cast<const SphereShape&>(shape).radius();
+        return (4.0f / 3.0f) * glm::pi<f32>() * radius * radius * radius;
+    }
+    case ShapeType::Box:
+    {
+        const glm::vec3 size = static_cast<const BoxShape&>(shape).halfExtents() * 2.0f;
+        return size.x * size.y * size.z;
+    }
+    case ShapeType::Capsule:
+    {
+        const CapsuleShape& capsule = static_cast<const CapsuleShape&>(shape);
+        const f32 radius = capsule.radius();
+        const f32 cylinderHeight = capsule.halfHeight() * 2.0f;
+        return glm::pi<f32>() * radius * radius * cylinderHeight +
+               (4.0f / 3.0f) * glm::pi<f32>() * radius * radius * radius;
+    }
+    default:
+    {
+        const AABB local = shape.bounds(glm::mat4(1.0f));
+        const glm::vec3 size = local.max - local.min;
+        return glm::max(size.x, 0.0f) * glm::max(size.y, 0.0f) * glm::max(size.z, 0.0f);
+    }
+    }
+}
+
+} // namespace
+
+void CompoundShape::addChild(CollisionShape* shape, const glm::mat4& localTransform)
+{
+    mChildren.push_back({shape, localTransform});
+}
+
+void CompoundShape::clear()
+{
+    mChildren.clear();
+}
+
+glm::mat3 CompoundShape::inertia(f32 mass) const
+{
+    if (mChildren.empty() || mass <= 0.0f)
+        return glm::mat3(0.0f);
+
+    f32 totalVolume = 0.0f;
+    for (const Child& child : mChildren)
+        totalVolume += glm::max(shapeVolume(*child.shape), 0.0f);
+    if (totalVolume <= 0.0f)
+        return glm::mat3(0.0f);
+
+    glm::mat3 total(0.0f);
+    for (const Child& child : mChildren)
+    {
+        const f32 childMass = mass * (glm::max(shapeVolume(*child.shape), 0.0f) / totalVolume);
+        const glm::mat3 rotation(child.localTransform);
+        const glm::vec3 offset(child.localTransform[3]);
+        const glm::mat3 local = rotation * child.shape->inertia(childMass) * glm::transpose(rotation);
+        // Parallel axis theorem in full 3x3 form, since a child can sit at any
+        // rotation and offset from the compound's own origin - the diagonal
+        // shortcut RigidBody's own Inertia helpers use only holds when the
+        // offset is along a single principal axis. d (x) d is built by hand,
+        // one column at a time, to avoid pulling in glm's experimental outer
+        // product header for a single use.
+        const glm::mat3 offsetOuter(offset * offset.x, offset * offset.y, offset * offset.z);
+        const glm::mat3 parallel =
+            childMass * (glm::dot(offset, offset) * glm::mat3(1.0f) - offsetOuter);
+        total += local + parallel;
+    }
+    return total;
+}
+
+AABB CompoundShape::bounds(const glm::mat4& transform) const
+{
+    AABB box;
+    for (const Child& child : mChildren)
+        box.merge(child.shape->bounds(transform * child.localTransform));
+    return box;
+}
+
+glm::vec3 CompoundShape::support(const glm::mat4& transform, const glm::vec3& direction) const
+{
+    glm::vec3 best(0.0f);
+    f32 bestDot = -std::numeric_limits<f32>::max();
+    for (const Child& child : mChildren)
+    {
+        const glm::vec3 point = child.shape->support(transform * child.localTransform, direction);
+        const f32 dot = glm::dot(point, direction);
+        if (dot > bestDot)
+        {
+            bestDot = dot;
+            best = point;
+        }
+    }
+    return best;
+}
+
+void CompoundShape::debugDraw(const glm::mat4& transform, Color color) const
+{
+    for (const Child& child : mChildren)
+        child.shape->debugDraw(transform * child.localTransform, color);
 }
 
 } // namespace Radion::Physics

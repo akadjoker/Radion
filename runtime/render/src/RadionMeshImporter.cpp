@@ -444,7 +444,7 @@ bool RadionMeshImporter::import(const std::string& filename, ByteArray& data, Fi
 }
 
 bool saveRadionMesh(const std::string& filename, const MeshData& mesh,
-                    const std::string& skeletonFile)
+                    const std::string& skeletonFile, const std::string& morphFile)
 {
     ByteArray data;
     AssetFormat::Writer writer(data);
@@ -540,7 +540,47 @@ bool saveRadionMesh(const std::string& filename, const MeshData& mesh,
         writer.string(skeletonFile);
         writer.endChunk(chunk);
     }
+    if (!morphFile.empty())
+    {
+        chunk = writer.beginChunk(AssetFormat::MorphLink);
+        writer.string(morphFile);
+        writer.endChunk(chunk);
+    }
     return FileSystem::getSingleton().writeBinary(filename, data);
+}
+
+bool readRadionMeshMorphLink(const std::string& filename, std::string& outMorphFile)
+{
+    outMorphFile.clear();
+
+    ByteArray data = FileSystem::getSingleton().readBinary(filename);
+    if (data.empty())
+        return false;
+
+    AssetFormat::Reader reader(data);
+    u32 magic = 0;
+    u32 version = 0;
+    u32 flags = 0;
+    if (!reader.readU32(magic) || magic != AssetFormat::MeshMagic || !reader.readU32(version) ||
+        !reader.readU32(flags))
+        return false;
+
+    AssetFormat::ChunkHeader chunk;
+    constexpr size_t chunkHeaderSize = sizeof(u32) + sizeof(u64);
+    while (reader.remaining() >= chunkHeaderSize && reader.next(chunk))
+    {
+        if (!reader.enter(chunk))
+            return false;
+        if (chunk.id == AssetFormat::MorphLink)
+        {
+            if (!reader.string(outMorphFile))
+                return false;
+            reader.leave();
+            return true;
+        }
+        reader.leave();
+    }
+    return true;
 }
 
 } // namespace Radion

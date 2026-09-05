@@ -55,6 +55,35 @@ void applyPair(RigidBody& a, RigidBody& b, const glm::vec3& impulse, const glm::
     applyOne(a, -impulse, point);
     applyOne(b, impulse, point);
 }
+
+// True when neither side of the pair is a body integrate() is still moving -
+// a static/kinematic body is never "awake" but is also never the one being
+// solved for (applyOne above already skips it), so it is only the dynamic
+// side that can hold this pair open. Without this a contact or joint kept
+// warm-starting a fully asleep pair every single step, re-applying its
+// accumulated impulse (mTotalImpulse et al.) and nudging position/orientation
+// through applyPositionImpulseAtPoint - neither integrateForces() nor
+// integrateVelocity() ever consumes that (both bail out on !awake()), so it
+// sat in the body's own velocity, growing step after step with nothing
+// visible until the body crossed back over the wake threshold on its own and
+// the accumulated motion arrived all at once.
+bool pairIsAsleep(const RigidBody& a, const RigidBody& b)
+{
+    const bool aMatters = a.isDynamic() && a.awake();
+    const bool bMatters = b.isDynamic() && b.awake();
+    return !aMatters && !bMatters;
+}
+
+// Same rule as pairIsAsleep, for a joint's two bodies - an unbuilt joint
+// (either pointer still null) is left alone, same as before this existed.
+bool jointIsAsleep(const Joint& joint)
+{
+    const RigidBody* a = joint.bodyA();
+    const RigidBody* b = joint.bodyB();
+    if (!a || !b)
+        return false;
+    return pairIsAsleep(*a, *b);
+}
 } // namespace
 
 void ContactSolver::warmStart(Contact* contacts, u32 count)
@@ -62,7 +91,7 @@ void ContactSolver::warmStart(Contact* contacts, u32 count)
     for (u32 c = 0; c < count; ++c)
     {
         Contact& contact = contacts[c];
-        if (!contact.a || !contact.b)
+        if (!contact.a || !contact.b || pairIsAsleep(*contact.a, *contact.b))
             continue;
         ContactManifold& manifold = contact.manifold;
         for (u32 i = 0; i < manifold.count; ++i)
@@ -110,7 +139,7 @@ void ContactSolver::solveVelocity(Contact* contacts, u32 count)
     for (u32 c = 0; c < count; ++c)
     {
         Contact& contact = contacts[c];
-        if (!contact.a || !contact.b)
+        if (!contact.a || !contact.b || pairIsAsleep(*contact.a, *contact.b))
             continue;
         RigidBody& a = *contact.a;
         RigidBody& b = *contact.b;
@@ -168,7 +197,7 @@ void ContactSolver::solvePosition(Contact* contacts, u32 count)
     for (u32 c = 0; c < count; ++c)
     {
         Contact& contact = contacts[c];
-        if (!contact.a || !contact.b)
+        if (!contact.a || !contact.b || pairIsAsleep(*contact.a, *contact.b))
             continue;
         RigidBody& a = *contact.a;
         RigidBody& b = *contact.b;
@@ -248,20 +277,20 @@ void ContactSolver::solve(Contact* contacts, u32 count, Joint* const* joints, u3
     buildEffectiveMass(contacts, count);
 
     for (u32 i = 0; i < jointCount; ++i)
-        if (joints[i] && joints[i]->enabled())
+        if (joints[i] && joints[i]->enabled() && !jointIsAsleep(*joints[i]))
             joints[i]->setup(duration);
 
     warmStart(contacts, count);
 
     for (u32 i = 0; i < jointCount; ++i)
-        if (joints[i] && joints[i]->enabled())
+        if (joints[i] && joints[i]->enabled() && !jointIsAsleep(*joints[i]))
             joints[i]->warmStart();
 
     for (u32 iteration = 0; iteration < mSettings.velocityIterations; ++iteration)
     {
         solveVelocity(contacts, count);
         for (u32 i = 0; i < jointCount; ++i)
-            if (joints[i] && joints[i]->enabled())
+            if (joints[i] && joints[i]->enabled() && !jointIsAsleep(*joints[i]))
                 joints[i]->solveVelocity();
     }
 
@@ -269,7 +298,7 @@ void ContactSolver::solve(Contact* contacts, u32 count, Joint* const* joints, u3
     {
         solvePosition(contacts, count);
         for (u32 i = 0; i < jointCount; ++i)
-            if (joints[i] && joints[i]->enabled())
+            if (joints[i] && joints[i]->enabled() && !jointIsAsleep(*joints[i]))
                 joints[i]->solvePosition(mSettings.baumgarte);
     }
 }

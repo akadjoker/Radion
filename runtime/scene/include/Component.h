@@ -56,6 +56,16 @@ enum class ComponentType : u8
     Joint,
     Agent,
     Obstacle,
+    Ragdoll,
+    SoftBody,
+    BoxCollider,
+    SphereCollider,
+    CapsuleCollider,
+    PlaneCollider,
+    MeshCollider,
+    Fracture,
+    MorphRenderer,
+    TagAttachment,
     Count
 };
 

@@ -2,9 +2,14 @@
 
 #include "dynamics/RigidBody.h"
 
+#include "BoxCollider.h"
+#include "CapsuleCollider.h"
 #include "GameObject.h"
 #include "Log.h"
+#include "MeshCollider.h"
+#include "PlaneCollider.h"
 #include "Scene.h"
+#include "SphereCollider.h"
 #include "collision/CollisionShape.h"
 
 namespace Radion::Physics
@@ -200,6 +205,7 @@ RigidBody::~RigidBody()
         mScene->removeBody(*this);
     if (mOwnsShape)
         delete mShape;
+    delete mColliderCompound; // never the children it merely points at
 }
 
 RigidBody::RigidBody(RigidBody&& other) noexcept : Component(Type)
@@ -213,6 +219,7 @@ RigidBody& RigidBody::operator=(RigidBody&& other) noexcept
         return *this;
     if (mOwnsShape)
         delete mShape;
+    delete mColliderCompound;
     moveFrom(other);
     return *this;
 }
@@ -264,9 +271,18 @@ void RigidBody::moveFrom(RigidBody& other) noexcept
     mStepSlot = 0;
     mSyncedPosition = other.mSyncedPosition;
     mSyncedRotation = other.mSyncedRotation;
+    mColliderCompound = other.mColliderCompound;
+    mUsingColliderShape = other.mUsingColliderShape;
+    mImplicit = other.mImplicit;
+    mColliderShapeIncludeDescendants = other.mColliderShapeIncludeDescendants;
+    mTrackedColliders = std::move(other.mTrackedColliders);
+    mTrackedCollidersAreLocal = other.mTrackedCollidersAreLocal;
 
     other.mShape = nullptr;
     other.mOwnsShape = false;
+    other.mColliderCompound = nullptr;
+    other.mUsingColliderShape = false;
+    other.mImplicit = false;
 }
 
 void RigidBody::setBodyType(BodyType type)
@@ -771,6 +787,228 @@ void RigidBody::notifyShapeChanged()
 {
     if (mScene && mBodyType == BodyType::Static)
         mScene->markStaticBroadphaseDirty();
+}
+
+namespace
+{
+// One entry per collider found. `relativeTransform` is the GameObject chain
+// alone, body to collider's owner - what refreshColliderShapeIfMoved()
+// compares next frame, since a collider's own center/size/etc. changing
+// already rebuilds through its setter and needs no polling. `shapeTransform`
+// is `relativeTransform` composed with the collider's own localTransform()
+// (center/orientation) - what addChild() actually wants.
+struct FoundCollider
+{
+    Physics::CollisionShape* shape = nullptr;
+    Radion::GameObject* object = nullptr;
+    glm::mat4 relativeTransform{1.0f};
+    glm::mat4 shapeTransform{1.0f};
+};
+
+template <class T>
+void collectOne(Radion::GameObject& object, const glm::mat4& relativeTransform,
+                Radion::Component* excluded, std::vector<FoundCollider>& out)
+{
+    const usize count = object.componentCount<T>();
+    for (usize i = 0; i < count; ++i)
+    {
+        T* collider = object.getComponentAt<T>(i);
+        if (collider == excluded || !collider->active() || !collider->shape())
+            continue;
+        FoundCollider found;
+        found.shape = const_cast<Physics::CollisionShape*>(
+            static_cast<const Physics::CollisionShape*>(collider->shape()));
+        found.object = &object;
+        found.relativeTransform = relativeTransform;
+        found.shapeTransform = relativeTransform * collider->localTransform();
+        out.push_back(found);
+    }
+}
+
+void collectMeshColliders(Radion::GameObject& object, const glm::mat4& relativeTransform,
+                          Radion::Component* excluded, std::vector<FoundCollider>& out)
+{
+    const usize count = object.componentCount<Radion::MeshCollider>();
+    for (usize i = 0; i < count; ++i)
+    {
+        Radion::MeshCollider* collider = object.getComponentAt<Radion::MeshCollider>(i);
+        if (collider == excluded || !collider->active() || !collider->shape())
+            continue;
+        FoundCollider found;
+        found.shape = const_cast<Physics::CollisionShape*>(collider->shape());
+        found.object = &object;
+        found.relativeTransform = relativeTransform;
+        found.shapeTransform = relativeTransform;
+        out.push_back(found);
+    }
+}
+
+// Walks `object` and, with `includeDescendants`, every descendant, stopping
+// at one that carries its own RigidBody - that descendant is a different
+// body, and its colliders are its own to collect the next time it rebuilds.
+// `relativeTransform` is the object's transform relative to the body's own
+// GameObject, composed fresh at every level rather than read from
+// globalTransform() so a body under a moving parent still collects correct
+// local offsets.
+void collectColliders(Radion::GameObject& object, const glm::mat4& relativeTransform,
+                      bool isRoot, bool includeDescendants, Radion::Component* excluded,
+                      std::vector<FoundCollider>& out)
+{
+    if (!isRoot && object.getComponent<RigidBody>())
+        return;
+
+    collectOne<Radion::BoxCollider>(object, relativeTransform, excluded, out);
+    collectOne<Radion::SphereCollider>(object, relativeTransform, excluded, out);
+    collectOne<Radion::CapsuleCollider>(object, relativeTransform, excluded, out);
+    collectOne<Radion::PlaneCollider>(object, relativeTransform, excluded, out);
+    collectMeshColliders(object, relativeTransform, excluded, out);
+
+    if (!includeDescendants)
+        return;
+
+    const usize childCount = object.childCount();
+    for (usize i = 0; i < childCount; ++i)
+    {
+        Radion::GameObject* child = object.child(i);
+        collectColliders(*child, relativeTransform * child->localTransform(), false, true,
+                         excluded, out);
+    }
+}
+
+// Fixed tolerance alone is wrong at both ends: a level object offset or
+// scaled by 100 has translation/basis magnitudes where a float's own ULP
+// already exceeds a small absolute epsilon (spurious rebuilds from nothing
+// but re-derivation noise), while a tiny prop at scale 0.01 would need real
+// movement far smaller than a fixed epsilon to ever be seen. Relative to
+// each column's own magnitude, with a small absolute floor for the near-zero
+// case, is correct at every scale a level actually uses.
+constexpr f32 kRelativeEpsilon = 1e-4f;
+constexpr f32 kAbsoluteFloor = 1e-6f;
+
+bool columnChanged(const glm::vec3& baked, const glm::vec3& current)
+{
+    const f32 tolerance = kAbsoluteFloor + kRelativeEpsilon * glm::length(baked);
+    return glm::length(current - baked) > tolerance;
+}
+
+bool relativeTransformChanged(const glm::mat4& baked, const glm::mat4& current)
+{
+    return columnChanged(glm::vec3(baked[0]), glm::vec3(current[0])) ||
+           columnChanged(glm::vec3(baked[1]), glm::vec3(current[1])) ||
+           columnChanged(glm::vec3(baked[2]), glm::vec3(current[2])) ||
+           columnChanged(glm::vec3(baked[3]), glm::vec3(current[3]));
+}
+} // namespace
+
+void RigidBody::rebuildColliderShape(bool includeDescendants, Radion::Component* excluded)
+{
+    mColliderShapeIncludeDescendants = includeDescendants;
+
+    GameObject* object = owner();
+    if (!object)
+    {
+        mUsingColliderShape = false;
+        mTrackedColliders.clear();
+        mTrackedCollidersAreLocal = true;
+        return;
+    }
+
+    std::vector<FoundCollider> found;
+    collectColliders(*object, glm::mat4(1.0f), true, includeDescendants, excluded, found);
+
+    mTrackedColliders.clear();
+    mTrackedColliders.reserve(found.size());
+    mTrackedCollidersAreLocal = true;
+    for (const FoundCollider& collider : found)
+    {
+        mTrackedColliders.push_back({collider.object, collider.relativeTransform});
+        if (collider.object != object)
+            mTrackedCollidersAreLocal = false;
+    }
+
+    if (found.empty())
+    {
+        mUsingColliderShape = false;
+        if (mShape == mColliderCompound)
+        {
+            mShape = nullptr;
+            mShapeKind = RigidBodyShape::None;
+        }
+        rebuildOwnedShape();
+        return;
+    }
+
+    mUsingColliderShape = true;
+
+    // shapeTransform, not relativeTransform: the latter is only the
+    // GameObject chain and is identity for the ordinary "one collider on the
+    // body's own object" case regardless of that collider's own center/
+    // direction, which live in shapeTransform. Using relativeTransform here
+    // used the raw shape untransformed and silently dropped center/direction
+    // whenever this fast path applied - which was every time.
+    if (found.size() == 1 && !relativeTransformChanged(glm::mat4(1.0f), found.front().shapeTransform))
+    {
+        if (mOwnsShape)
+            delete mShape;
+        mOwnsShape = false;
+        mShape = found.front().shape;
+        rejectShapeIfUnsafeForDynamic();
+        notifyShapeChanged();
+        return;
+    }
+
+    if (mOwnsShape)
+        delete mShape;
+    mOwnsShape = false;
+
+    if (!mColliderCompound)
+        mColliderCompound = new CompoundShape();
+    mColliderCompound->clear();
+    for (const FoundCollider& collider : found)
+        mColliderCompound->addChild(collider.shape, collider.shapeTransform);
+
+    mShape = mColliderCompound;
+    rejectShapeIfUnsafeForDynamic();
+    notifyShapeChanged();
+}
+
+void RigidBody::rejectShapeIfUnsafeForDynamic()
+{
+    if (!isDynamic() || CollisionShape::isDynamicSafe(mShape))
+        return;
+    GameObject* object = owner();
+    Log::error("RigidBody: '%s' is Dynamic but its collider is concave (Trimesh/Plane) - the "
+              "shape is dropped, so the object falls with no collision; turn Convex on in its "
+              "MeshCollider or set the body back to Static/Kinematic",
+              object ? object->name().c_str() : "?");
+    mShape = nullptr;
+}
+
+void RigidBody::refreshColliderShapeIfMoved()
+{
+    // The overwhelming common case - every collider on the body's own
+    // GameObject, relative transform always identity by construction - never
+    // even reaches the inverse() below, which is a real 4x4 inversion and
+    // not worth paying once per body per frame just to prove nothing moved.
+    if (mTrackedColliders.empty() || mTrackedCollidersAreLocal)
+        return;
+
+    GameObject* object = owner();
+    if (!object)
+        return;
+    const glm::mat4 inverseBodyTransform = glm::inverse(object->globalTransform());
+
+    for (const TrackedCollider& tracked : mTrackedColliders)
+    {
+        if (!tracked.object)
+            continue;
+        const glm::mat4 current = inverseBodyTransform * tracked.object->globalTransform();
+        if (relativeTransformChanged(tracked.relativeTransform, current))
+        {
+            rebuildColliderShape(mColliderShapeIncludeDescendants);
+            return;
+        }
+    }
 }
 
 } // namespace Radion::Physics

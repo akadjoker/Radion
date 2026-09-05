@@ -135,19 +135,8 @@ void CharacterRigidBody::postSimulation(f32 maxSeparationDistance)
             continue;
 
         mManifolds.clear();
-        if (candidate->shape()->type() == ShapeType::Trimesh)
-        {
-            const TrimeshShape& mesh = static_cast<const TrimeshShape&>(*candidate->shape());
-            Narrowphase::convexTrimesh(mShape, characterTransform, mesh, candidate->transform(),
-                                       mManifolds, maxSeparationDistance);
-        }
-        else
-        {
-            ContactManifold manifold;
-            if (Narrowphase::collide(mShape, characterTransform, *candidate->shape(),
-                                     candidate->transform(), manifold, maxSeparationDistance))
-                mManifolds.push_back(manifold);
-        }
+        Narrowphase::collideAll(mShape, characterTransform, *candidate->shape(),
+                                candidate->transform(), mManifolds, maxSeparationDistance);
 
         for (const ContactManifold& manifold : mManifolds)
         {

@@ -166,7 +166,7 @@ void Animator::update(f32 deltaTime)
 
     mPrevPalette = mPalette;
 
-    if (!mPoseEditMode)
+    if (!mPoseEditMode && !mSkinOnly)
     {
         set->skeleton.bindPose(mLocalPose);
         const f32 dt = std::isfinite(deltaTime) ? glm::max(deltaTime, 0.0f) : 0.0f;
@@ -221,8 +221,10 @@ void Animator::update(f32 deltaTime)
     // the same by setting recompute_hierarchy: it is a correction applied to a
     // pose that has already been built, not a step inside building it. The
     // second evaluate is also what rebuilds the skinning palette from the
-    // corrected pose rather than the pre-IK one.
-    if (!mIKChains.empty())
+    // corrected pose rather than the pre-IK one. Skipped under
+    // mSuppressIK - see its own comment on why that is not the same
+    // condition as mPoseEditMode.
+    if (!mIKChains.empty() && !mSuppressIK && !mSkinOnly)
     {
         const glm::mat4 ownerTransform = owner() ? owner()->globalTransform() : glm::mat4(1.0f);
         bool solved = false;
@@ -267,6 +269,26 @@ void Animator::setPoseEditMode(bool enabled)
 bool Animator::poseEditMode() const
 {
     return mPoseEditMode;
+}
+
+void Animator::setSuppressIK(bool suppress)
+{
+    mSuppressIK = suppress;
+}
+
+bool Animator::suppressIK() const
+{
+    return mSuppressIK;
+}
+
+void Animator::setSkinOnly(bool skinOnly)
+{
+    mSkinOnly = skinOnly;
+}
+
+bool Animator::skinOnly() const
+{
+    return mSkinOnly;
 }
 
 void Animator::setBoneLocalPose(u32 bone, const LocalPose& pose)

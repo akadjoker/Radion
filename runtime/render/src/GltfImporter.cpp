@@ -38,6 +38,10 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <glm/gtc/type_ptr.hpp>
+#ifndef GLM_ENABLE_EXPERIMENTAL
+#define GLM_ENABLE_EXPERIMENTAL
+#endif
+#include <glm/gtx/matrix_decompose.hpp>
 #include <unordered_map>
 #include <vector>
 
@@ -459,9 +463,23 @@ glm::quat sampleQuatChannel(const std::vector<f32>& t, const std::vector<glm::qu
 // BoneTrack drives position/rotation/scale in lockstep off ONE shared `times`
 // array. This resamples every channel onto the union of the bone's keyframe
 // times before building the track.
+//
+// A channel's own keyframes are read straight off the file, so they sample in
+// the same raw node-local space `rawBindPose` was built from - NOT the space
+// `Skeleton::bindPose()` decomposes bindLocal into, which for a root bone
+// (see loadGltfSkeleton's rootTransform) already carries the skin's wrapper
+// conversion baked in. Mixing the two per component would apply that
+// conversion to whichever of position/rotation/scale happened to come from a
+// real channel while leaving the fallback components (or vice versa) without
+// it. So every root bone's three sampled components are assembled fully in
+// raw space first, and `rootTransform` is applied once to the composed
+// matrix, then decomposed back - the same order Skeleton::evaluate() composes
+// in (translate * rotate * scale), so what comes out matches what bindLocal
+// already encodes for that bone.
 void buildClipTracks(const cgltf_animation& src,
                      const std::unordered_map<const cgltf_node*, int>& boneOf,
-                     const std::vector<LocalPose>& bindPose, AnimationClip& outClip)
+                     const std::vector<LocalPose>& rawBindPose,
+                     const std::unordered_map<int, glm::mat4>& rootTransformOf, AnimationClip& outClip)
 {
     std::unordered_map<int, RawBoneChannels> perBone;
 
@@ -534,7 +552,9 @@ void buildClipTracks(const cgltf_animation& src,
                                   }),
                       unified.end());
 
-        const LocalPose& bind = bindPose[static_cast<size_t>(boneIndex)];
+        const LocalPose& bind = rawBindPose[static_cast<size_t>(boneIndex)];
+        const auto rootIt = rootTransformOf.find(boneIndex);
+        const glm::mat4* rootTransform = rootIt != rootTransformOf.end() ? &rootIt->second : nullptr;
 
         BoneTrack track;
         track.bone = boneIndex;
@@ -544,9 +564,23 @@ void buildClipTracks(const cgltf_animation& src,
         track.scales.reserve(unified.size());
         for (f32 time : unified)
         {
-            track.positions.push_back(sampleVec3Channel(raw.posT, raw.posV, time, bind.position));
-            track.rotations.push_back(sampleQuatChannel(raw.rotT, raw.rotV, time, bind.rotation));
-            track.scales.push_back(sampleVec3Channel(raw.sclT, raw.sclV, time, bind.scale));
+            glm::vec3 position = sampleVec3Channel(raw.posT, raw.posV, time, bind.position);
+            glm::quat rotation = sampleQuatChannel(raw.rotT, raw.rotV, time, bind.rotation);
+            glm::vec3 scale = sampleVec3Channel(raw.sclT, raw.sclV, time, bind.scale);
+            if (rootTransform)
+            {
+                const glm::mat4 rawLocal = glm::translate(glm::mat4(1.0f), position) *
+                                           glm::mat4_cast(rotation) *
+                                           glm::scale(glm::mat4(1.0f), scale);
+                const glm::mat4 converted = (*rootTransform) * rawLocal;
+                glm::vec3 skew;
+                glm::vec4 perspective;
+                if (glm::decompose(converted, scale, rotation, position, skew, perspective))
+                    rotation = glm::normalize(rotation);
+            }
+            track.positions.push_back(position);
+            track.rotations.push_back(rotation);
+            track.scales.push_back(scale);
         }
         clipDuration = std::max(clipDuration, unified.back());
         outClip.tracks().push_back(std::move(track));
@@ -916,9 +950,10 @@ bool loadGltfSkeleton(const std::string& filename, FileSystem& files, Skeleton& 
         }
 
         // A root bone carries the transform of everything above it; the rest
-        // are plain node-local, their parent already holding it. An animation
-        // channel only ever writes a bone that has one, and no exporter
-        // animates the wrapper node, so this survives sampling.
+        // are plain node-local, their parent already holding it. Mixamo (and
+        // most other exporters) animates the root joint itself rather than
+        // the wrapper node above it - buildClipTracks() reapplies rootTransform
+        // to that bone's sampled TRS so animating it does not throw this away.
         const glm::mat4 bindLocal =
             parent < 0 ? rootTransform * nodeLocalMatrix(*joint) : nodeLocalMatrix(*joint);
 
@@ -973,8 +1008,41 @@ bool loadGltfAnimations(const std::string& filename, FileSystem& files, const Sk
             boneOf[&node] = index;
     }
 
-    std::vector<LocalPose> bindPose(skeleton.boneCount());
-    skeleton.bindPose(bindPose);
+    // Same skin lookup loadGltfSkeleton() uses, so a root bone's rootTransform
+    // here is identical to the one already folded into its bindLocal.
+    const cgltf_skin* skin = nullptr;
+    for (cgltf_size i = 0; i < gltf->nodes_count; ++i)
+    {
+        if (gltf->nodes[i].mesh && gltf->nodes[i].skin && gltf->nodes[i].skin->joints_count > 0)
+        {
+            skin = gltf->nodes[i].skin;
+            break;
+        }
+    }
+    const glm::mat4 rootTransform = skin ? skinRootTransform(*skin) : glm::mat4(1.0f);
+
+    // Fallback TRS for a channel-less bone, in the SAME raw node-local space
+    // sampled channel keyframes come in - unlike skeleton.bindPose(), which
+    // decomposes bindLocal and so already carries rootTransform for a root
+    // bone (see buildClipTracks's comment for why that can't be mixed in here
+    // component-wise).
+    std::vector<LocalPose> rawBindPose(skeleton.boneCount());
+    std::unordered_map<int, glm::mat4> rootTransformOf;
+    for (const auto& kv : boneOf)
+    {
+        const cgltf_node* node = kv.first;
+        const int index = kv.second;
+        glm::vec3 skew;
+        glm::vec4 perspective;
+        LocalPose& pose = rawBindPose[static_cast<size_t>(index)];
+        if (glm::decompose(nodeLocalMatrix(*node), pose.scale, pose.rotation, pose.position, skew,
+                           perspective))
+            pose.rotation = glm::normalize(pose.rotation);
+        else
+            pose = LocalPose();
+        if (skeleton.bone(static_cast<u32>(index)).parent < 0)
+            rootTransformOf[index] = rootTransform;
+    }
 
     clips.reserve(gltf->animations_count);
     for (cgltf_size ai = 0; ai < gltf->animations_count; ++ai)
@@ -989,7 +1057,7 @@ bool loadGltfAnimations(const std::string& filename, FileSystem& files, const Sk
             name = gltf->animations_count > 1 ? stem(filename) + "_" + std::to_string(ai)
                                               : stem(filename);
         candidate.setName(name);
-        buildClipTracks(animation, boneOf, bindPose, candidate);
+        buildClipTracks(animation, boneOf, rawBindPose, rootTransformOf, candidate);
         if (candidate.tracks().empty())
             continue;
         Log::info("GltfImporter: anim '%s' dur=%.3f tracks=%zu", candidate.name().c_str(),

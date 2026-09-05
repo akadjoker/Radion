@@ -7,6 +7,8 @@
 #include "Types.h"
 #include "collision/CollisionFilter.h"
 
+#include <vector>
+
 namespace Radion
 {
 class Scene;
@@ -16,6 +18,7 @@ namespace Radion::Physics
 {
 
 class CollisionShape;
+class CompoundShape;
 
 // What the simulation is allowed to do with a body.
 enum class BodyType : u8
@@ -58,6 +61,15 @@ struct Inertia
                                 u32 edgeCount, const int* faces, u32 faceCount);
 };
 
+// Only tracks which of setSphere()/setBox()/setCapsule() was last called -
+// never updated by rebuildColliderShape(), so it goes stale (frozen on
+// whatever it was before) the moment a body's shape starts coming from
+// collider components instead. usingColliderShape() is the one to read to
+// know which of the two ways of describing a body is actually in effect;
+// this enum has no Compound/Mesh case to add for that path, because there
+// is no setCompound()/setMesh() this could ever name - both only ever come
+// from rebuildColliderShape() collecting collider components, never from a
+// direct call a caller makes.
 enum class RigidBodyShape : u8
 {
     None,
@@ -309,6 +321,43 @@ public:
     }
     f32 capsuleSegmentHalfHeight() const;
 
+    // Collects every BoxCollider/SphereCollider/CapsuleCollider/PlaneCollider/
+    // MeshCollider on the owner GameObject and, with `includeDescendants`,
+    // every descendant too - stopping at one that carries its own RigidBody,
+    // which is a different body - and assembles them into a CompoundShape
+    // this body owns (the children themselves stay owned by their collider
+    // components). A single collider with no local offset is used directly
+    // instead, skipping the compound. `includeDescendants` is false for the
+    // implicit static body Scene creates under a lone collider: Unity never
+    // folds a child object's own collider into a parent's unless that parent
+    // carries a real Rigidbody, so a hierarchy of bare colliders is that many
+    // independent static bodies, not one compound. Called by Scene on every
+    // collider add/remove/parameter/local-transform change; never per frame.
+    // With none found, restores whatever setSphere()/setBox()/setCapsule()/
+    // setShape() last set. `excluded` is a collider Scene is in the middle of
+    // removing - still linked in its owner's component list at this point,
+    // and left out of the collection.
+    void rebuildColliderShape(bool includeDescendants = true, Radion::Component* excluded = nullptr);
+    // Whether rebuildColliderShape() is currently supplying the shape - what
+    // the inspector shows to say which of the two ways of describing a body
+    // is the one actually in effect.
+    bool usingColliderShape() const
+    {
+        return mUsingColliderShape;
+    }
+    // Called once per body per frame, before the physics step - a moved
+    // collider's shape has to be right before contacts are generated off it.
+    // Compares each collected collider's GameObject-to-body transform against
+    // the one rebuildColliderShape() baked and only rebuilds (the expensive
+    // part - it walks the subtree and touches CompoundShape) when one of them
+    // actually differs; a body with every collider on its own GameObject, the
+    // ordinary case, compares nothing (there is nothing to compare: the
+    // relative transform is always identity) and a body with N of them pays N
+    // cheap glm::mat4 compares against Scene's own already-cached
+    // globalTransform(), never N rebuilds. A pure setSphere()/setBox()/
+    // setCapsule() body has nothing tracked and returns immediately.
+    void refreshColliderShapeIfMoved();
+
     void setFilter(const CollisionFilter& filter);
     const CollisionFilter& filter() const
     {
@@ -345,6 +394,22 @@ public:
         return mScene;
     }
 
+    // True for the body Scene::notifyColliderShapeChanged() creates under a
+    // lone collider with no RigidBody of its own - Unity's implicit static
+    // collider. The inspector shows it in place of a normal RigidBody
+    // section rather than letting it be authored or removed directly;
+    // adding a real RigidBody through the usual menu instead clears this
+    // flag on the one already there (componentTypeAllowsMultiple(RigidBody)
+    // is false, so there is never a second slot to add into).
+    bool isImplicit() const
+    {
+        return mImplicit;
+    }
+    void setImplicit(bool implicit)
+    {
+        mImplicit = implicit;
+    }
+
 private:
     friend class Radion::Scene;
 
@@ -356,6 +421,12 @@ private:
     void pullBodyPose();
     void rebuildOwnedShape();
     void notifyShapeChanged();
+    // Same policy as Scene::addBody(): a Dynamic body cannot carry a concave
+    // shape (Trimesh/Plane, at any depth inside a Compound), so rather than
+    // reject the whole body it drops just the shape and logs where and why -
+    // called wherever rebuildColliderShape() installs a new mShape, since a
+    // collider can turn concave after the body already exists.
+    void rejectShapeIfUnsafeForDynamic();
     void moveFrom(RigidBody& other) noexcept;
 
     BodyType mBodyType = BodyType::Dynamic;
@@ -403,6 +474,32 @@ private:
     f32 mFriction = 0.5f;
     f32 mRestitution = 0.0f;
     bool mEnabled = true;
+
+    // Owned by this body regardless of whether it ends up in use: rebuilding
+    // just clears and refills it rather than freeing and reallocating on
+    // every collider edit. Its children are never owned - they belong to the
+    // collider components rebuildColliderShape() collected them from.
+    CompoundShape* mColliderCompound = nullptr;
+    bool mUsingColliderShape = false;
+    bool mImplicit = false;
+    bool mColliderShapeIncludeDescendants = true;
+
+    // One entry per collider rebuildColliderShape() last found, purely for
+    // refreshColliderShapeIfMoved() to compare against next frame - not the
+    // shapes themselves, which CompoundShape already holds.
+    struct TrackedCollider
+    {
+        Radion::GameObject* object = nullptr;
+        glm::mat4 relativeTransform{1.0f};
+    };
+    std::vector<TrackedCollider> mTrackedColliders;
+    // True when every TrackedCollider::object above is this body's own
+    // GameObject - the ordinary case, where the relative transform is always
+    // identity by construction and refreshColliderShapeIfMoved() has nothing
+    // to compare. Set at the end of rebuildColliderShape() so the per-frame
+    // check is one bool test instead of an inverse() paid whether or not any
+    // collider actually lives on a child object.
+    bool mTrackedCollidersAreLocal = true;
 
     Radion::Scene* mScene = nullptr;
     u32 mBodyKey = 0;

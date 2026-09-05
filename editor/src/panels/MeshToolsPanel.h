@@ -24,6 +24,11 @@ private:
     std::string mCutStatus;
     std::string mOptimizeStatus;
 
+    std::string mExtractName;
+    bool mExtractRemoveFromSource = true;
+    bool mExtractWeld = false;
+    std::string mExtractStatus;
+
        ImGuiFileDialog mSaveDialog;
     MeshHandle mSaveHandle; // which object's mesh the pending dialog is for
 

@@ -9,13 +9,16 @@
 #include "Behavior.h"
 #include "Billboard.h"
 #include "BoneAttachment.h"
+#include "BoxCollider.h"
 #include "Camera.h"
 #include "CameraControllers.h"
+#include "CapsuleCollider.h"
 #include "CharacterController.h"
 #include "Collider.h"
 #include "Containers.h"
 #include "FileSystem.h"
 #include "Forest.h"
+#include "FractureComponent.h"
 #include "GameObject.h"
 #include "Grass.h"
 #include "Hair.h"
@@ -25,23 +28,30 @@
 #include "Lighting.h"
 #include "MaterialManager.h"
 #include "MaterialSlotNames.h"
+#include "MeshCollider.h"
 #include "MeshRenderer.h"
+#include "MorphRenderer.h"
 #include "NavMeshSurface.h"
 #include "ObstacleComponent.h"
 #include "Ocean.h"
 #include "ParticleEffect.h"
 #include "ParticleEmitter.h"
 #include "ParticlePass.h"
+#include "PlaneCollider.h"
 #include "PostProcess.h"
+#include "RagdollComponent.h"
 #include "ReflectionProbe.h"
 #include "RibbonTrail.h"
 #include "Road.h"
 #include "Scene.h"
+#include "SphereCollider.h"
 #include "dynamics/JointMatch.h"
 #include "dynamics/RigidBody.h"
 #include "SelfDestroy.h"
 #include "Shadows.h"
 #include "Sky.h"
+#include "SoftBodyComponent.h"
+#include "TagAttachment.h"
 #include "Terrain.h"
 #include "Text3D.h"
 #include "ManualMesh.h"
@@ -1978,16 +1988,30 @@ nlohmann::json writeMeshRenderer(MeshRenderer& renderer)
     // only sometimes is the kind a later reader forgets exists.
     json["visibleInReflections"] = renderer.visibleInReflections();
 
-    const MeshDesc& desc = Assets().meshDesc(renderer.mesh());
+    // A SoftBody or a MorphRenderer on the same object substitutes its own
+    // dynamic mesh onto this renderer while active (SoftBodyComponent.h,
+    // MorphRenderer.h) - the file mesh either was authored with is what a
+    // save has to see instead, never the dynamic handle, however this save
+    // happened to land relative to Play/Stop.
+    GameObject* owner = renderer.owner();
+    SoftBody* softBody = owner ? owner->getComponent<SoftBody>() : nullptr;
+    MorphRenderer* morphRenderer = owner ? owner->getComponent<MorphRenderer>() : nullptr;
+    MeshHandle savedMesh = renderer.mesh();
+    if (softBody && softBody->originalMesh().valid())
+        savedMesh = softBody->originalMesh();
+    else if (morphRenderer && morphRenderer->originalMesh().valid())
+        savedMesh = morphRenderer->originalMesh();
+
+    const MeshDesc& desc = Assets().meshDesc(savedMesh);
     if (desc.source == MeshSource::None)
     {
         // An invalid handle is the editor's intentional blank Mesh Instance:
         // it remains empty until the primitive creator or asset picker fills
         // it. A valid handle with no recipe is genuinely anonymous and still
         // cannot survive a save.
-        if (renderer.mesh().valid())
+        if (savedMesh.valid())
             Log::error("SceneSerializer: MeshRenderer on '%s' has an anonymous mesh, not saved",
-                       renderer.owner() ? renderer.owner()->name().c_str() : "?");
+                       owner ? owner->name().c_str() : "?");
         json["mesh"] = nullptr;
     }
     else
@@ -3368,6 +3392,239 @@ void readCollider(GameObject& object, const nlohmann::json& json, const std::str
         collider->setActive(false);
 }
 
+// ----------------------------------------------------- BoxCollider
+
+nlohmann::json writeBoxCollider(BoxCollider& collider)
+{
+    nlohmann::json json;
+    json["type"] = "BoxCollider";
+    json["version"] = 1;
+    json["active"] = collider.active();
+    json["center"] = writeVec3(collider.center());
+    json["size"] = writeVec3(collider.size());
+    return json;
+}
+
+void readBoxCollider(GameObject& object, const nlohmann::json& json, const std::string& path,
+                     SceneLoadResult& result)
+{
+    glm::vec3 center(0.0f), size(1.0f);
+    bool ok = true;
+    ok &= readVec3Field(json, "center", center, path, result);
+    ok &= readVec3Field(json, "size", size, path, result);
+    if (!ok)
+        return;
+
+    BoxCollider* collider = object.addComponent<BoxCollider>();
+    if (!collider)
+    {
+        result.addError(path, "could not add a BoxCollider component");
+        return;
+    }
+    collider->setCenter(center);
+    collider->setSize(size);
+
+    const auto activeField = json.find("active");
+    if (activeField != json.end() && activeField->is_boolean() && !activeField->get<bool>())
+        collider->setActive(false);
+}
+
+// ----------------------------------------------------- SphereCollider
+
+nlohmann::json writeSphereCollider(SphereCollider& collider)
+{
+    nlohmann::json json;
+    json["type"] = "SphereCollider";
+    json["version"] = 1;
+    json["active"] = collider.active();
+    json["center"] = writeVec3(collider.center());
+    json["radius"] = collider.radius();
+    return json;
+}
+
+void readSphereCollider(GameObject& object, const nlohmann::json& json, const std::string& path,
+                        SceneLoadResult& result)
+{
+    glm::vec3 center(0.0f);
+    f32 radius = 0.5f;
+    bool ok = true;
+    ok &= readVec3Field(json, "center", center, path, result);
+    ok &= readFloatField(json, "radius", radius, path, result);
+    if (!ok)
+        return;
+
+    SphereCollider* collider = object.addComponent<SphereCollider>();
+    if (!collider)
+    {
+        result.addError(path, "could not add a SphereCollider component");
+        return;
+    }
+    collider->setCenter(center);
+    collider->setRadius(radius);
+
+    const auto activeField = json.find("active");
+    if (activeField != json.end() && activeField->is_boolean() && !activeField->get<bool>())
+        collider->setActive(false);
+}
+
+// ----------------------------------------------------- CapsuleCollider
+
+const char* capsuleColliderDirectionName(CapsuleColliderDirection direction)
+{
+    switch (direction)
+    {
+    case CapsuleColliderDirection::X:
+        return "X";
+    case CapsuleColliderDirection::Y:
+        return "Y";
+    case CapsuleColliderDirection::Z:
+        return "Z";
+    }
+    return "Y";
+}
+
+bool capsuleColliderDirectionFromName(const std::string& name, CapsuleColliderDirection& out)
+{
+    if (name == "X")
+        out = CapsuleColliderDirection::X;
+    else if (name == "Y")
+        out = CapsuleColliderDirection::Y;
+    else if (name == "Z")
+        out = CapsuleColliderDirection::Z;
+    else
+        return false;
+    return true;
+}
+
+nlohmann::json writeCapsuleCollider(CapsuleCollider& collider)
+{
+    nlohmann::json json;
+    json["type"] = "CapsuleCollider";
+    json["version"] = 1;
+    json["active"] = collider.active();
+    json["center"] = writeVec3(collider.center());
+    json["radius"] = collider.radius();
+    json["height"] = collider.height();
+    json["direction"] = capsuleColliderDirectionName(collider.direction());
+    return json;
+}
+
+void readCapsuleCollider(GameObject& object, const nlohmann::json& json, const std::string& path,
+                         SceneLoadResult& result)
+{
+    glm::vec3 center(0.0f);
+    f32 radius = 0.5f, height = 1.0f;
+    bool ok = true;
+    ok &= readVec3Field(json, "center", center, path, result);
+    ok &= readFloatField(json, "radius", radius, path, result);
+    ok &= readFloatField(json, "height", height, path, result);
+    if (!ok)
+        return;
+
+    CapsuleColliderDirection direction = CapsuleColliderDirection::Y;
+    const auto directionField = json.find("direction");
+    if (directionField == json.end() || !directionField->is_string() ||
+        !capsuleColliderDirectionFromName(directionField->get<std::string>(), direction))
+    {
+        result.addError(path + ".direction", "missing or not one of X/Y/Z");
+        return;
+    }
+
+    CapsuleCollider* collider = object.addComponent<CapsuleCollider>();
+    if (!collider)
+    {
+        result.addError(path, "could not add a CapsuleCollider component");
+        return;
+    }
+    collider->setCenter(center);
+    collider->setRadius(radius);
+    collider->setHeight(height);
+    collider->setDirection(direction);
+
+    const auto activeField = json.find("active");
+    if (activeField != json.end() && activeField->is_boolean() && !activeField->get<bool>())
+        collider->setActive(false);
+}
+
+// ----------------------------------------------------- PlaneCollider
+
+nlohmann::json writePlaneCollider(PlaneCollider& collider)
+{
+    nlohmann::json json;
+    json["type"] = "PlaneCollider";
+    json["version"] = 1;
+    json["active"] = collider.active();
+    json["center"] = writeVec3(collider.center());
+    json["normal"] = writeVec3(collider.normal());
+    return json;
+}
+
+void readPlaneCollider(GameObject& object, const nlohmann::json& json, const std::string& path,
+                       SceneLoadResult& result)
+{
+    glm::vec3 center(0.0f), normal(0.0f, 1.0f, 0.0f);
+    bool ok = true;
+    ok &= readVec3Field(json, "center", center, path, result);
+    ok &= readVec3Field(json, "normal", normal, path, result);
+    if (!ok)
+        return;
+
+    PlaneCollider* collider = object.addComponent<PlaneCollider>();
+    if (!collider)
+    {
+        result.addError(path, "could not add a PlaneCollider component");
+        return;
+    }
+    collider->setCenter(center);
+    collider->setNormal(normal);
+
+    const auto activeField = json.find("active");
+    if (activeField != json.end() && activeField->is_boolean() && !activeField->get<bool>())
+        collider->setActive(false);
+}
+
+// ----------------------------------------------------- MeshCollider
+
+nlohmann::json writeMeshCollider(MeshCollider& collider)
+{
+    nlohmann::json json;
+    json["type"] = "MeshCollider";
+    json["version"] = 1;
+    json["active"] = collider.active();
+    json["convex"] = collider.convex();
+    return json;
+}
+
+// The shape itself is never written - it rebuilds from the sibling
+// MeshRenderer's mesh asset, the way Collider's own Mesh shape does, so a
+// MeshCollider must appear after MeshRenderer in this object's component
+// array (writeComponents() already orders MeshRenderer first).
+void readMeshCollider(GameObject& object, const nlohmann::json& json, const std::string& path,
+                     SceneLoadResult& result)
+{
+    const bool convex = readBoolOr(json, "convex", false);
+
+    MeshCollider* collider = object.addComponent<MeshCollider>();
+    if (!collider)
+    {
+        result.addError(path, "could not add a MeshCollider component");
+        return;
+    }
+    // setConvex() only rebuilds when it actually flips the flag, which is a
+    // no-op for the common `convex == false` case matching the freshly
+    // constructed default - so the sibling mesh still needs an explicit
+    // first build either way.
+    if (convex)
+        collider->setConvex(true);
+    if (!collider->rebuild())
+        result.addWarning(path + ".convex", "MeshCollider has no sibling MeshRenderer with "
+                                            "geometry to build from");
+
+    const auto activeField = json.find("active");
+    if (activeField != json.end() && activeField->is_boolean() && !activeField->get<bool>())
+        collider->setActive(false);
+}
+
 // ----------------------------------------------------- RigidBody
 
 const char* rigidBodyShapeName(Physics::RigidBodyShape shape)
@@ -3491,7 +3748,15 @@ void readRigidBody(GameObject& object, const nlohmann::json& json, const std::st
     if (maskField != json.end() && maskField->is_number_unsigned())
         collisionMask = maskField->get<u32>();
 
-    Physics::RigidBody* body = object.addComponent<Physics::RigidBody>();
+    // A collider read earlier in this same object's array may already have
+    // asked Scene for an implicit static body (Scene::notifyColliderShapeChanged())
+    // before this authored RigidBody entry is reached - reuse and promote it
+    // rather than fail to add a second one into the single RigidBody slot.
+    Physics::RigidBody* body = object.getComponent<Physics::RigidBody>();
+    if (body && body->isImplicit())
+        body->setImplicit(false);
+    else
+        body = object.addComponent<Physics::RigidBody>();
     if (!body)
     {
         result.addError(path, "object already has a RigidBody component");
@@ -3524,6 +3789,12 @@ void readRigidBody(GameObject& object, const nlohmann::json& json, const std::st
     const auto activeField = json.find("active");
     if (activeField != json.end() && activeField->is_boolean() && !activeField->get<bool>())
         body->setActive(false);
+
+    // Promoted from an implicit body, or authored alongside collider
+    // components that were read earlier in this same array: either way,
+    // colliders outrank the shape field above once this body is real, and
+    // now also reach its descendants (the implicit path never did).
+    body->rebuildColliderShape();
 }
 
 // ----------------------------------------------------- Joint
@@ -5074,6 +5345,566 @@ void readObstacle(GameObject& object, const nlohmann::json& json, const std::str
         obstacle->setActive(false);
 }
 
+// -------------------------------------------------------------- Ragdoll
+
+const char* ragdollShapeKindName(Physics::Ragdoll::ShapeKind kind)
+{
+    switch (kind)
+    {
+    case Physics::Ragdoll::ShapeKind::Capsule: return "Capsule";
+    case Physics::Ragdoll::ShapeKind::Box: return "Box";
+    case Physics::Ragdoll::ShapeKind::Sphere: return "Sphere";
+    }
+    return "Capsule";
+}
+
+Physics::Ragdoll::ShapeKind ragdollShapeKindFromName(const std::string& name)
+{
+    if (name == "Box")
+        return Physics::Ragdoll::ShapeKind::Box;
+    if (name == "Sphere")
+        return Physics::Ragdoll::ShapeKind::Sphere;
+    return Physics::Ragdoll::ShapeKind::Capsule;
+}
+
+nlohmann::json writeRagdollProfile(const Physics::Ragdoll::PartProfile& profile)
+{
+    nlohmann::json json;
+    json["boneName"] = profile.boneName;
+    json["farBoneName"] = profile.farBoneName;
+    json["shapeKind"] = ragdollShapeKindName(profile.shapeKind);
+    json["capsuleRadius"] = profile.capsuleRadius;
+    json["capsuleHalfHeight"] = profile.capsuleHalfHeight;
+    json["boxHalfExtents"] = writeVec3(profile.boxHalfExtents);
+    json["sphereRadius"] = profile.sphereRadius;
+    json["sizeScale"] = profile.sizeScale;
+    json["localOffset"] = writeVec3(profile.localOffset);
+    json["localRotation"] = {profile.localRotation.x, profile.localRotation.y,
+                             profile.localRotation.z, profile.localRotation.w};
+    // Both derived - mass from Ragdoll::totalMass() times this part's fixed
+    // anatomical fraction, density from mass over this part's own shape
+    // volume - recomputed fresh by computePlacement() every activate()/
+    // previewPart(), nothing authored to persist in either. Written anyway,
+    // read-only, so a scene file opened outside the editor still shows what
+    // this part massed (and its implied density) the moment it was saved.
+    json["mass"] = profile.mass;
+    json["density"] = profile.density;
+    json["hingeMinAngle"] = profile.hingeMinAngle;
+    json["hingeMaxAngle"] = profile.hingeMaxAngle;
+    json["swingLimitY"] = profile.swingLimitY;
+    json["swingLimitZ"] = profile.swingLimitZ;
+    json["twistMinAngle"] = profile.twistMinAngle;
+    json["twistMaxAngle"] = profile.twistMaxAngle;
+    return json;
+}
+
+void readRagdollProfile(const nlohmann::json& json, Physics::Ragdoll::PartProfile& profile)
+{
+    if (const auto field = json.find("shapeKind"); field != json.end() && field->is_string())
+        profile.shapeKind = ragdollShapeKindFromName(field->get<std::string>());
+    if (const auto field = json.find("capsuleRadius"); field != json.end() && field->is_number())
+        profile.capsuleRadius = field->get<f32>();
+    if (const auto field = json.find("capsuleHalfHeight"); field != json.end() && field->is_number())
+        profile.capsuleHalfHeight = field->get<f32>();
+    glm::vec3 boxHalfExtents;
+    if (const auto field = json.find("boxHalfExtents");
+        field != json.end() && readVec3(*field, boxHalfExtents))
+        profile.boxHalfExtents = boxHalfExtents;
+    if (const auto field = json.find("sphereRadius"); field != json.end() && field->is_number())
+        profile.sphereRadius = field->get<f32>();
+    if (const auto field = json.find("sizeScale"); field != json.end() && field->is_number())
+        profile.sizeScale = field->get<f32>();
+    glm::vec3 localOffset;
+    if (const auto field = json.find("localOffset");
+        field != json.end() && readVec3(*field, localOffset))
+        profile.localOffset = localOffset;
+    glm::quat localRotation;
+    if (const auto field = json.find("localRotation");
+        field != json.end() && readQuat(*field, localRotation))
+        profile.localRotation = glm::normalize(localRotation);
+    // Neither mass nor density is read back - see writeRagdollProfile()'s own
+    // comment - both are overwritten by the first activate()/previewPart()
+    // regardless, from Ragdoll::totalMass() (read separately, see
+    // readRagdoll() below) and the shape this file's own fields just set up.
+    if (const auto field = json.find("hingeMinAngle"); field != json.end() && field->is_number())
+        profile.hingeMinAngle = field->get<f32>();
+    if (const auto field = json.find("hingeMaxAngle"); field != json.end() && field->is_number())
+        profile.hingeMaxAngle = field->get<f32>();
+    if (const auto field = json.find("swingLimitY"); field != json.end() && field->is_number())
+        profile.swingLimitY = field->get<f32>();
+    if (const auto field = json.find("swingLimitZ"); field != json.end() && field->is_number())
+        profile.swingLimitZ = field->get<f32>();
+    if (const auto field = json.find("twistMinAngle"); field != json.end() && field->is_number())
+        profile.twistMinAngle = field->get<f32>();
+    if (const auto field = json.find("twistMaxAngle"); field != json.end() && field->is_number())
+        profile.twistMaxAngle = field->get<f32>();
+}
+
+nlohmann::json writeRagdoll(Ragdoll& ragdoll)
+{
+    nlohmann::json json;
+    json["type"] = "Ragdoll";
+    json["version"] = 2;
+    json["active"] = ragdoll.active();
+    json["collisionMask"] = ragdoll.collisionMask();
+    json["activateOnStart"] = ragdoll.activateOnStart();
+    json["totalMass"] = ragdoll.physics().totalMass();
+
+    // Only meaningful once build() has run at least once (ensureBuilt(),
+    // called below so an object saved right after Add Component still
+    // writes its ten default profiles, not nothing).
+    ragdoll.ensureBuilt();
+    nlohmann::json parts = nlohmann::json::array();
+    for (u32 i = 0; i < static_cast<u32>(Physics::RagdollPart::Count); ++i)
+    {
+        const auto p = static_cast<Physics::RagdollPart>(i);
+        nlohmann::json part = writeRagdollProfile(ragdoll.physics().profile(p));
+        part["resolved"] = ragdoll.physics().resolved(p);
+        const Physics::RagdollPart parentOverride = ragdoll.physics().parentOverride(p);
+        if (parentOverride != Physics::RagdollPart::Count)
+            part["parentOverride"] = static_cast<u32>(parentOverride);
+        parts.push_back(part);
+    }
+    json["parts"] = parts;
+    return json;
+}
+
+void readRagdoll(GameObject& object, const nlohmann::json& json, const std::string& path,
+                 SceneLoadResult& result)
+{
+    Ragdoll* ragdoll = object.addComponent<Ragdoll>();
+    if (!ragdoll)
+    {
+        result.addError(path, "object already has a Ragdoll component");
+        return;
+    }
+
+    const auto maskField = json.find("collisionMask");
+    if (maskField != json.end() && maskField->is_number_unsigned())
+        ragdoll->setCollisionMask(maskField->get<u32>());
+
+    const auto activateOnStartField = json.find("activateOnStart");
+    if (activateOnStartField != json.end() && activateOnStartField->is_boolean())
+        ragdoll->setActivateOnStart(activateOnStartField->get<bool>());
+
+    // ensureBuilt() below seeds mTotalMass at its own 75 kg default before
+    // this ever runs, so a file with no totalMass field (older than this
+    // field, or one that just never changed it) keeps that default rather
+    // than reading 0.
+    const auto totalMassField = json.find("totalMass");
+    if (totalMassField != json.end() && totalMassField->is_number())
+        ragdoll->physics().setTotalMass(totalMassField->get<f32>());
+
+    // Bone reassignment and per-part tuning both sit on top of whatever
+    // build() resolves by itself - has to run before either is applied, the
+    // same way ensureBuilt() runs lazily from the first onUpdate() otherwise.
+    ragdoll->ensureBuilt();
+    const Skeleton* skeleton = ragdoll->skeleton();
+    const auto partsField = json.find("parts");
+    if (partsField != json.end() && partsField->is_array())
+    {
+        const u32 partCount = glm::min<u32>(static_cast<u32>(partsField->size()),
+                                            static_cast<u32>(Physics::RagdollPart::Count));
+        for (u32 i = 0; i < partCount; ++i)
+        {
+            const auto p = static_cast<Physics::RagdollPart>(i);
+            const nlohmann::json& part = (*partsField)[i];
+            const auto boneNameField = part.find("boneName");
+            if (skeleton && boneNameField != part.end() && boneNameField->is_string())
+            {
+                const std::string boneName = boneNameField->get<std::string>();
+                const s32 boneIndex = boneName.empty() ? -1 : skeleton->findBone(boneName.c_str());
+                if (boneIndex != ragdoll->physics().boneIndex(p))
+                    ragdoll->assignBone(p, boneIndex);
+            }
+            readRagdollProfile(part, ragdoll->physics().profile(p));
+        }
+        // Second pass, once every part's bone is in place: an override
+        // naming a part whose own bone assignment appears later in this
+        // same array would otherwise be rejected as "not an ancestor yet".
+        for (u32 i = 0; i < partCount; ++i)
+        {
+            const auto p = static_cast<Physics::RagdollPart>(i);
+            const nlohmann::json& part = (*partsField)[i];
+            const auto overrideField = part.find("parentOverride");
+            if (overrideField != part.end() && overrideField->is_number_unsigned() &&
+                overrideField->get<u32>() < static_cast<u32>(Physics::RagdollPart::Count))
+                ragdoll->setParentOverride(
+                    p, static_cast<Physics::RagdollPart>(overrideField->get<u32>()));
+        }
+    }
+
+    const auto activeField = json.find("active");
+    if (activeField != json.end() && activeField->is_boolean() && !activeField->get<bool>())
+        ragdoll->setActive(false);
+}
+
+// -------------------------------------------------------------- SoftBody
+
+const char* softBodyPinModeName(SoftBody::PinMode mode)
+{
+    switch (mode)
+    {
+    case SoftBody::PinMode::None: return "None";
+    case SoftBody::PinMode::TopRow: return "TopRow";
+    case SoftBody::PinMode::Corners: return "Corners";
+    case SoftBody::PinMode::HeightThreshold: return "HeightThreshold";
+    case SoftBody::PinMode::Anchors: return "Anchors";
+    }
+    return "TopRow";
+}
+
+bool softBodyPinModeFromName(const std::string& name, SoftBody::PinMode& out)
+{
+    if (name == "None") { out = SoftBody::PinMode::None; return true; }
+    if (name == "TopRow") { out = SoftBody::PinMode::TopRow; return true; }
+    if (name == "Corners") { out = SoftBody::PinMode::Corners; return true; }
+    if (name == "HeightThreshold") { out = SoftBody::PinMode::HeightThreshold; return true; }
+    if (name == "Anchors") { out = SoftBody::PinMode::Anchors; return true; }
+    return false;
+}
+
+const char* softBodyBendTypeName(Physics::SoftBody::BendType type)
+{
+    switch (type)
+    {
+    case Physics::SoftBody::BendType::None: return "None";
+    case Physics::SoftBody::BendType::Distance: return "Distance";
+    case Physics::SoftBody::BendType::Dihedral: return "Dihedral";
+    }
+    return "Distance";
+}
+
+bool softBodyBendTypeFromName(const std::string& name, Physics::SoftBody::BendType& out)
+{
+    if (name == "None") { out = Physics::SoftBody::BendType::None; return true; }
+    if (name == "Distance") { out = Physics::SoftBody::BendType::Distance; return true; }
+    if (name == "Dihedral") { out = Physics::SoftBody::BendType::Dihedral; return true; }
+    return false;
+}
+
+nlohmann::json writeSoftBody(SoftBody& softBody)
+{
+    nlohmann::json json;
+    json["type"] = "SoftBody";
+    json["version"] = 1;
+    json["active"] = softBody.active();
+    json["totalMass"] = softBody.totalMass();
+    json["structuralCompliance"] = softBody.structuralCompliance();
+    json["bendCompliance"] = softBody.bendCompliance();
+    json["bendType"] = softBodyBendTypeName(softBody.bendType());
+    json["damping"] = softBody.damping();
+    json["maxLinearVelocity"] = softBody.maxLinearVelocity();
+    json["collisionMargin"] = softBody.collisionMargin();
+    json["gravity"] = writeVec3(softBody.gravity());
+    json["substeps"] = softBody.substeps();
+    json["useLongRangeAttachments"] = softBody.useLongRangeAttachments();
+    json["lraMultiplier"] = softBody.lraMultiplier();
+    json["wind"] = writeVec3(softBody.wind());
+    json["collideWithWorld"] = softBody.collideWithWorld();
+    json["twoWayCoupling"] = softBody.twoWayCoupling();
+    json["useVolumeConstraint"] = softBody.useVolumeConstraint();
+    json["volumeCompliance"] = softBody.volumeCompliance();
+    json["pressure"] = softBody.pressure();
+    json["pinMode"] = softBodyPinModeName(softBody.pinMode());
+    json["pinEpsilon"] = softBody.pinEpsilon();
+    json["heightThreshold"] = softBody.heightThreshold();
+    json["simulateInEditor"] = softBody.simulateInEditor();
+    return json;
+}
+
+void readSoftBody(GameObject& object, const nlohmann::json& json, const std::string& path,
+                  SceneLoadResult& result)
+{
+    (void)path;
+    (void)result;
+    SoftBody* softBody = object.addComponent<SoftBody>();
+    if (!softBody)
+    {
+        result.addError(path, "object already has a SoftBody component");
+        return;
+    }
+
+    softBody->setTotalMass(readNumberOr(json, "totalMass", softBody->totalMass()));
+    softBody->setStructuralCompliance(
+        readNumberOr(json, "structuralCompliance", softBody->structuralCompliance()));
+    softBody->setBendCompliance(readNumberOr(json, "bendCompliance", softBody->bendCompliance()));
+
+    const auto bendTypeField = json.find("bendType");
+    Physics::SoftBody::BendType bendType = softBody->bendType();
+    if (bendTypeField != json.end() && bendTypeField->is_string() &&
+        softBodyBendTypeFromName(bendTypeField->get<std::string>(), bendType))
+        softBody->setBendType(bendType);
+
+    softBody->setDamping(readNumberOr(json, "damping", softBody->damping()));
+    softBody->setMaxLinearVelocity(
+        readNumberOr(json, "maxLinearVelocity", softBody->maxLinearVelocity()));
+    softBody->setCollisionMargin(readNumberOr(json, "collisionMargin", softBody->collisionMargin()));
+
+    glm::vec3 gravity = softBody->gravity();
+    const auto gravityField = json.find("gravity");
+    if (gravityField != json.end() && readVec3(*gravityField, gravity))
+        softBody->setGravity(gravity);
+
+    softBody->setSubsteps(
+        static_cast<u32>(glm::max(1.0f, readNumberOr(json, "substeps", (f32)softBody->substeps()))));
+    softBody->setUseLongRangeAttachments(
+        readBoolOr(json, "useLongRangeAttachments", softBody->useLongRangeAttachments()));
+    softBody->setLraMultiplier(readNumberOr(json, "lraMultiplier", softBody->lraMultiplier()));
+
+    glm::vec3 wind = softBody->wind();
+    const auto windField = json.find("wind");
+    if (windField != json.end() && readVec3(*windField, wind))
+        softBody->setWind(wind);
+
+    softBody->setCollideWithWorld(readBoolOr(json, "collideWithWorld", softBody->collideWithWorld()));
+    softBody->setTwoWayCoupling(readBoolOr(json, "twoWayCoupling", softBody->twoWayCoupling()));
+    softBody->setUseVolumeConstraint(
+        readBoolOr(json, "useVolumeConstraint", softBody->useVolumeConstraint()));
+    softBody->setVolumeCompliance(
+        readNumberOr(json, "volumeCompliance", softBody->volumeCompliance()));
+    softBody->setPressure(readNumberOr(json, "pressure", softBody->pressure()));
+
+    const auto pinModeField = json.find("pinMode");
+    SoftBody::PinMode pinMode = softBody->pinMode();
+    if (pinModeField != json.end() && pinModeField->is_string() &&
+        softBodyPinModeFromName(pinModeField->get<std::string>(), pinMode))
+        softBody->setPinMode(pinMode);
+
+    softBody->setPinEpsilon(readNumberOr(json, "pinEpsilon", softBody->pinEpsilon()));
+    softBody->setHeightThreshold(readNumberOr(json, "heightThreshold", softBody->heightThreshold()));
+    softBody->setSimulateInEditor(
+        readBoolOr(json, "simulateInEditor", softBody->simulateInEditor()));
+
+    const auto activeField = json.find("active");
+    if (activeField != json.end() && activeField->is_boolean() && !activeField->get<bool>())
+        softBody->setActive(false);
+}
+
+// -------------------------------------------------------------- MorphRenderer
+
+// No keyframe data is written here: MorphRenderer has no file source yet
+// (the MD2/MD3 loaders and the RVAN link are a later step -
+// MORPH_ANIMATION_PLAN.md 5). What already exists - clips authored through
+// script or the inspector, and which one was playing - round-trips today;
+// once a loader fills setKeyframes() from a file, this gains the field that
+// names it, the same way SkeletonLink was added to MeshRenderer's own save
+// only once RadionSkeletonIO existed to read it back.
+nlohmann::json writeMorphRenderer(MorphRenderer& renderer)
+{
+    nlohmann::json json;
+    json["type"] = "MorphRenderer";
+    json["version"] = 1;
+    json["active"] = renderer.active();
+    json["animationEnabled"] = renderer.animationEnabled();
+
+    nlohmann::json clipArray = nlohmann::json::array();
+    for (const auto& [name, clip] : renderer.animator().clips())
+    {
+        nlohmann::json clipJson;
+        clipJson["name"] = clip.name;
+        clipJson["first"] = clip.first;
+        clipJson["last"] = clip.last;
+        clipJson["fps"] = clip.fps;
+        clipJson["loop"] = clip.loop;
+        clipArray.push_back(std::move(clipJson));
+    }
+    json["clips"] = std::move(clipArray);
+
+    if (!renderer.animator().currentClip().empty())
+    {
+        json["currentClip"] = renderer.animator().currentClip();
+        json["time"] = renderer.animator().time();
+    }
+    return json;
+}
+
+void readMorphRenderer(GameObject& object, const nlohmann::json& json, const std::string& path,
+                       SceneLoadResult& result)
+{
+    (void)path;
+    (void)result;
+    MorphRenderer* renderer = object.addComponent<MorphRenderer>();
+    if (!renderer)
+    {
+        result.addError(path, "object already has a MorphRenderer component");
+        return;
+    }
+
+    renderer->setAnimationEnabled(readBoolOr(json, "animationEnabled", renderer->animationEnabled()));
+
+    const auto clipsField = json.find("clips");
+    if (clipsField != json.end() && clipsField->is_array())
+    {
+        for (const auto& clipJson : *clipsField)
+        {
+            if (!clipJson.is_object())
+                continue;
+            const auto nameField = clipJson.find("name");
+            if (nameField == clipJson.end() || !nameField->is_string())
+                continue;
+            const s32 first = static_cast<s32>(readNumberOr(clipJson, "first", 0.0f));
+            const s32 last = static_cast<s32>(readNumberOr(clipJson, "last", 0.0f));
+            const f32 fps = readNumberOr(clipJson, "fps", 10.0f);
+            const bool loop = readBoolOr(clipJson, "loop", true);
+            renderer->animator().addClip(nameField->get<std::string>(), first, last, fps, loop);
+        }
+    }
+
+    const auto currentClipField = json.find("currentClip");
+    if (currentClipField != json.end() && currentClipField->is_string())
+    {
+        renderer->play(currentClipField->get<std::string>(), 0.0f);
+        renderer->seek(readNumberOr(json, "time", 0.0f));
+    }
+
+    const auto activeField = json.find("active");
+    if (activeField != json.end() && activeField->is_boolean() && !activeField->get<bool>())
+        renderer->setActive(false);
+}
+
+// -------------------------------------------------------------- TagAttachment
+
+struct PendingTagAttachment
+{
+    TagAttachment* attachment = nullptr;
+    u64 targetId = 0;
+    std::string tagName;
+    std::string path;
+};
+
+nlohmann::json writeTagAttachment(TagAttachment& attachment)
+{
+    nlohmann::json json;
+    json["type"] = "TagAttachment";
+    json["version"] = 1;
+    json["active"] = attachment.active();
+
+    MorphRenderer* renderer = attachment.renderer();
+    GameObject* rendererOwner = renderer ? renderer->owner() : nullptr;
+    if (rendererOwner && !attachment.tagName().empty())
+    {
+        json["target"] = rendererOwner->id();
+        json["tag"] = attachment.tagName();
+    }
+    else
+    {
+        json["target"] = nullptr;
+        json["tag"] = "";
+    }
+    return json;
+}
+
+// Only creates the component and records what it should end up bound to -
+// the bind() call itself waits for resolveTagAttachments(), run once every
+// object's every component has been read, the same reasoning as
+// readBoneAttachment(): the target's MorphRenderer may not exist yet.
+void readTagAttachment(GameObject& object, const nlohmann::json& json, const std::string& path,
+                       std::vector<PendingTagAttachment>& pending, SceneLoadResult& result)
+{
+    TagAttachment* attachment = object.addComponent<TagAttachment>();
+    if (!attachment)
+    {
+        result.addError(path, "object already has a TagAttachment component");
+        return;
+    }
+
+    const auto activeField = json.find("active");
+    if (activeField != json.end() && activeField->is_boolean() && !activeField->get<bool>())
+        attachment->setActive(false);
+
+    const auto targetField = json.find("target");
+    if (targetField == json.end() || targetField->is_null())
+        return; // valid: unbound
+
+    u64 targetId = 0;
+    if (!readNonNegativeInteger(*targetField, targetId) || targetId == 0)
+    {
+        result.addWarning(path + ".target", "not a valid id, ignored");
+        return;
+    }
+    const auto tagField = json.find("tag");
+    if (tagField == json.end() || !tagField->is_string() || tagField->get<std::string>().empty())
+    {
+        result.addWarning(path + ".tag", "missing tag name, attachment left unbound");
+        return;
+    }
+    pending.push_back({attachment, targetId, tagField->get<std::string>(), path});
+}
+
+void resolveTagAttachments(Scene& out, const std::vector<PendingTagAttachment>& pending,
+                           SceneLoadResult& result)
+{
+    for (const PendingTagAttachment& entry : pending)
+    {
+        TagAttachment* attachment = entry.attachment;
+        if (!attachment)
+            continue; // created moments ago by readTagAttachment(); should always exist
+
+        GameObject* target = out.findGameObject(entry.targetId);
+        MorphRenderer* renderer = target ? target->getComponent<MorphRenderer>() : nullptr;
+        if (!renderer)
+        {
+            result.addWarning(entry.path, "target object " + std::to_string(entry.targetId) +
+                                              " has no MorphRenderer component");
+            continue;
+        }
+        if (!attachment->bind(renderer, entry.tagName))
+            result.addWarning(entry.path,
+                              "tag '" + entry.tagName + "' not found on target's MorphRenderer");
+    }
+}
+
+// -------------------------------------------------------------- Fracture
+
+// Shards are derived, not authored: bake() rebuilds the exact same cells
+// from cellCount()/seed() alone, and the GameObjects break()/breakAt() spawn
+// are ordinary objects that serialize themselves through the normal object
+// array. Nothing here writes mBroken either - a saved scene always reopens
+// with its source object intact, which is the one state a reload can put it
+// back into on its own; whatever shard objects existed at save time are
+// still in the file as their own entries and come back exactly as they were.
+nlohmann::json writeFracture(Fracture& fracture)
+{
+    nlohmann::json json;
+    json["type"] = "Fracture";
+    json["version"] = 1;
+    json["active"] = fracture.active();
+    json["cellCount"] = fracture.cellCount();
+    json["seed"] = fracture.seed();
+    json["totalMass"] = fracture.totalMass();
+    json["impactImpulse"] = fracture.impactImpulse();
+    json["shardLifetime"] = fracture.shardLifetime();
+    json["shardsCollideEachOther"] = fracture.shardsCollideEachOther();
+    json["bakeOnFirstBreak"] = fracture.bakeOnFirstBreak();
+    return json;
+}
+
+void readFracture(GameObject& object, const nlohmann::json& json, const std::string& path,
+                  SceneLoadResult& result)
+{
+    Fracture* fracture = object.addComponent<Fracture>();
+    if (!fracture)
+    {
+        result.addError(path, "object already has a Fracture component");
+        return;
+    }
+
+    fracture->setCellCount(
+        static_cast<u32>(glm::max(2.0f, readNumberOr(json, "cellCount", (f32)fracture->cellCount()))));
+    fracture->setSeed(static_cast<u32>(readNumberOr(json, "seed", (f32)fracture->seed())));
+    fracture->setTotalMass(readNumberOr(json, "totalMass", fracture->totalMass()));
+    fracture->setImpactImpulse(readNumberOr(json, "impactImpulse", fracture->impactImpulse()));
+    fracture->setShardLifetime(readNumberOr(json, "shardLifetime", fracture->shardLifetime()));
+    fracture->setShardsCollideEachOther(
+        readBoolOr(json, "shardsCollideEachOther", fracture->shardsCollideEachOther()));
+    fracture->setBakeOnFirstBreak(readBoolOr(json, "bakeOnFirstBreak", fracture->bakeOnFirstBreak()));
+
+    const auto activeField = json.find("active");
+    if (activeField != json.end() && activeField->is_boolean() && !activeField->get<bool>())
+        fracture->setActive(false);
+}
+
 // -------------------------------------------------------------- dispatch
 
 // Bundles what a handful of component readers need beyond their own
@@ -5087,6 +5918,7 @@ struct ComponentReadContext
 {
     Scene& out;
     std::vector<PendingBoneAttachment>& pendingBoneAttachments;
+    std::vector<PendingTagAttachment>& pendingTagAttachments;
 };
 
 // Fails to compile when a ComponentType is added or removed, which is the
@@ -5097,7 +5929,7 @@ struct ComponentReadContext
 // silently. On a break: add the writer and its reader, or list the type in
 // the "Not written" note at the bottom of writeComponents() with the reason,
 // then update this count.
-static_assert(static_cast<u8>(ComponentType::Count) == 46,
+static_assert(static_cast<u8>(ComponentType::Count) == 56,
               "ComponentType changed - teach writeComponents()/readComponent() about it (or "
               "record why it is deliberately not serialized) before updating this count");
 
@@ -5154,7 +5986,24 @@ nlohmann::json writeComponents(GameObject& object)
     appendComponents<UiCheckBox>(object, array, writeUiCheckBox);
     appendComponents<UiSlider>(object, array, writeUiSlider);
     appendComponents<Collider>(object, array, writeCollider);
-    appendComponents<Physics::RigidBody>(object, array, writeRigidBody);
+    appendComponents<BoxCollider>(object, array, writeBoxCollider);
+    appendComponents<SphereCollider>(object, array, writeSphereCollider);
+    appendComponents<CapsuleCollider>(object, array, writeCapsuleCollider);
+    appendComponents<PlaneCollider>(object, array, writePlaneCollider);
+    appendComponents<MeshCollider>(object, array, writeMeshCollider);
+    // An implicit RigidBody Scene created under a lone collider is derived
+    // state, not authored data - it would recreate itself from those same
+    // colliders on load, the same reasoning writeComponents() already uses
+    // to skip a MeshRenderer a component generated for itself.
+    object.forEachComponent<Physics::RigidBody>([&](Physics::RigidBody& body)
+    {
+        if (!body.isImplicit())
+        {
+            nlohmann::json json = writeRigidBody(body);
+            json["componentId"] = body.id();
+            array.push_back(std::move(json));
+        }
+    });
     appendComponents<Physics::Joint>(object, array, writeJoint);
     appendComponents<Waypoints>(object, array, writeWaypoints);
     appendComponents<NavMeshSurface>(object, array, writeNavMeshSurface);
@@ -5185,6 +6034,11 @@ nlohmann::json writeComponents(GameObject& object)
     appendComponents<ZenBehaviour>(object, array, writeZenBehaviour);
     appendComponents<Agent>(object, array, writeAgent);
     appendComponents<Obstacle>(object, array, writeObstacle);
+    appendComponents<Ragdoll>(object, array, writeRagdoll);
+    appendComponents<SoftBody>(object, array, writeSoftBody);
+    appendComponents<Fracture>(object, array, writeFracture);
+    appendComponents<MorphRenderer>(object, array, writeMorphRenderer);
+    appendComponents<TagAttachment>(object, array, writeTagAttachment);
     // Not written: ActionRunner (no getters over its command queue - cannot
     // be read back at all, see PLANO_SERIALIZACAO_CENA.md) and a C++
     // ScriptComponent subclass other than ZenBehaviour (user extension slot,
@@ -5293,6 +6147,16 @@ void readComponent(GameObject& object, const nlohmann::json& json, const std::st
         readUiSlider(object, json, path, result);
     else if (type == "Collider")
         readCollider(object, json, path, result);
+    else if (type == "BoxCollider")
+        readBoxCollider(object, json, path, result);
+    else if (type == "SphereCollider")
+        readSphereCollider(object, json, path, result);
+    else if (type == "CapsuleCollider")
+        readCapsuleCollider(object, json, path, result);
+    else if (type == "PlaneCollider")
+        readPlaneCollider(object, json, path, result);
+    else if (type == "MeshCollider")
+        readMeshCollider(object, json, path, result);
     else if (type == "RigidBody")
         readRigidBody(object, json, path, result);
     else if (type == "Joint")
@@ -5307,6 +6171,12 @@ void readComponent(GameObject& object, const nlohmann::json& json, const std::st
         readAgent(object, json, path, result);
     else if (type == "Obstacle")
         readObstacle(object, json, path, result);
+    else if (type == "Ragdoll")
+        readRagdoll(object, json, path, result);
+    else if (type == "SoftBody")
+        readSoftBody(object, json, path, result);
+    else if (type == "Fracture")
+        readFracture(object, json, path, result);
     else if (type == "ParticleEffect")
         readParticleEffect(object, json, path, result);
     else if (type == "ParticleEmitter")
@@ -5315,6 +6185,10 @@ void readComponent(GameObject& object, const nlohmann::json& json, const std::st
         readAnimator(object, json, path, result);
     else if (type == "BoneAttachment")
         readBoneAttachment(object, json, path, context.pendingBoneAttachments, result);
+    else if (type == "MorphRenderer")
+        readMorphRenderer(object, json, path, result);
+    else if (type == "TagAttachment")
+        readTagAttachment(object, json, path, context.pendingTagAttachments, result);
     else if (type == "ActionRunner")
         result.addWarning(path + ".type",
                           "ActionRunner is not serializable yet (no read-back API), ignored");
@@ -6186,13 +7060,15 @@ bool SceneSerializer::fromJson(const nlohmann::json& root, Scene& out, SceneLoad
     // update(0.0f) comment right below) - so this can run before that flush
     // and registerBranch() still picks every one of them up correctly.
     std::vector<PendingBoneAttachment> pendingBoneAttachments;
-    ComponentReadContext context{out, pendingBoneAttachments};
+    std::vector<PendingTagAttachment> pendingTagAttachments;
+    ComponentReadContext context{out, pendingBoneAttachments, pendingTagAttachments};
     readComponentsPass(out, objectsJson, parsed, context, result);
 
     // Fourth pass: cross-object references that needed every component to
-    // exist first - a BoneAttachment's target Animator may have been read
-    // after the BoneAttachment itself.
+    // exist first - a BoneAttachment's target Animator, or a TagAttachment's
+    // target MorphRenderer, may have been read after the attachment itself.
     resolveBoneAttachments(out, pendingBoneAttachments, result);
+    resolveTagAttachments(out, pendingTagAttachments, result);
 
     // Scene::createGameObject() with no parent queues the object rather than
     // linking it under root() right away (see Scene::add()'s mPendingAdd

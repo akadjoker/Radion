@@ -66,6 +66,11 @@ public:
     // negative penetration for position and produces no impulse while the
     // bodies are separating, so a speculative contact costs nothing and
     // keeps the pair alive across the gap.
+    //
+    // Single-manifold convenience for the many callers that only want the one
+    // deepest contact: a wrapper over collideAll() that keeps its deepest
+    // manifold. A pair that actually needs every contact (a trimesh or a
+    // Compound on either side) should call collideAll() directly instead.
     static bool collide(const CollisionShape& a, const glm::mat4& transformA,
                         const CollisionShape& b, const glm::mat4& transformB,
                         ContactManifold& out, f32 margin = 0.0f);
@@ -136,6 +141,18 @@ public:
     static bool convexTrimesh(const CollisionShape& convex, const glm::mat4& convexTransform,
                               const TrimeshShape& mesh, const glm::mat4& meshTransform,
                               std::vector<ContactManifold>& out, f32 margin = 0.0f);
+
+    // The general entry point: every manifold the pair produces, appended to
+    // `out`. A trimesh on either side is the convexTrimesh() case above, a
+    // Compound on either side decomposes into one call per child (with the
+    // child's local transform composed in) and a Compound against a Compound
+    // is every child of A against every child of B - both normals still run
+    // from A towards B, flipped exactly where collide() itself flips them.
+    // Anything with neither a trimesh nor a compound on either side is the
+    // plain collide() case, wrapped to append its single manifold.
+    static bool collideAll(const CollisionShape& a, const glm::mat4& transformA,
+                           const CollisionShape& b, const glm::mat4& transformB,
+                           std::vector<ContactManifold>& out, f32 margin = 0.0f);
 
     static bool raycast(const CollisionShape& shape, const glm::mat4& transform, const Ray& ray,
                         f32 maxDistance, ShapeRayHit& hit);

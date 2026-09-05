@@ -69,6 +69,67 @@ std::string directoryOf(const std::string& filename)
     return slash == std::string::npos ? std::string() : filename.substr(0, slash + 1);
 }
 
+// The inverse of FileSystem::resolve(): that walks the search paths trying
+// `searchPath + "/" + name` until one exists on disk, so a name this can
+// hand back has to be exactly the substring resolve() would strip the search
+// path back off of. An already-relative path that still resolves is left
+// untouched; only a real absolute path gets rewritten, and only against a
+// search path that is genuinely its prefix - not just a text match.
+std::string relativizeTexturePath(const std::string& file)
+{
+    if (file.empty())
+        return file;
+
+    std::error_code error;
+    const std::filesystem::path given(file);
+    if (!given.is_absolute())
+        return file;
+
+    FileSystem& files = FileSystem::getSingleton();
+    const std::filesystem::path absolute = std::filesystem::weakly_canonical(given, error);
+    const std::filesystem::path& target = error ? given : absolute;
+
+    for (const std::string& searchPath : files.getSearchPaths())
+    {
+        if (searchPath.empty())
+            continue;
+        error.clear();
+        std::filesystem::path root = std::filesystem::weakly_canonical(
+            std::filesystem::path(searchPath), error);
+        if (error)
+            root = std::filesystem::path(searchPath);
+
+        const auto rootString = root.lexically_normal().string();
+        const auto targetString = target.lexically_normal().string();
+        if (targetString.size() <= rootString.size() ||
+            targetString.compare(0, rootString.size(), rootString) != 0)
+            continue;
+
+        usize cut = rootString.size();
+        while (cut < targetString.size() &&
+              (targetString[cut] == '/' || targetString[cut] == '\\'))
+            ++cut;
+        if (cut == rootString.size())
+            continue; // no separator between the two - a false prefix match
+
+        std::string relative = targetString.substr(cut);
+        for (char& c : relative)
+            if (c == '\\')
+                c = '/';
+
+        // The whole point of this rewrite: the loader has to be able to find
+        // the same file again from the relative form alone, or a stripped
+        // prefix that happened to also be a real directory (two unrelated
+        // asset roots sharing a name, say) would silently save a broken path.
+        if (files.resolve(relative) == files.resolve(file))
+            return relative;
+    }
+
+    Log::warning("MaterialManager: texture path '%s' is outside every search path - saved as-is, "
+                "will not survive moving the project", file.c_str());
+    return file;
+}
+
 std::string resolveMaterialPath(const std::string& materialFile, const std::string& assetFile)
 {
     if (assetFile.empty() || FileSystem::getSingleton().exists(assetFile))
@@ -289,6 +350,17 @@ const char* animationProperty(const MaterialAnim& animation)
 void writeVec4(std::ostringstream& text, const glm::vec4& value)
 {
     text << '(' << value.x << ", " << value.y << ", " << value.z << ", " << value.w << ')';
+}
+
+bool nearlyEqual(f32 a, f32 b)
+{
+    return glm::abs(a - b) < 1.0e-4f;
+}
+
+bool nearlyEqual(const glm::vec4& a, const glm::vec4& b)
+{
+    return nearlyEqual(a.x, b.x) && nearlyEqual(a.y, b.y) && nearlyEqual(a.z, b.z) &&
+          nearlyEqual(a.w, b.w);
 }
 
 void writeFlags(std::ostringstream& text, u32 flags)
@@ -769,6 +841,11 @@ bool MaterialManager::save(const std::string& filename,
 {
     std::ostringstream text;
     const auto sourceFile = gMaterialSources.find(materialSourceKey(filename));
+    // Every field the loop below writes is compared against this - a
+    // material nobody touched past its defaults now round-trips as two lines
+    // instead of forty, and a re-read still lands on exactly the same runtime
+    // values since the parser starts from the same defaults.
+    const Material kDefault;
     for (const Material& material : materials)
     {
         // Materials built in code (a default material for a mesh with no
@@ -795,39 +872,65 @@ bool MaterialManager::save(const std::string& filename,
         text << "material ";
         writeQuoted(text, source->name);
         text << "\n{\n";
-        text << "    flags ";
-        writeFlags(text, material.flags);
-        text << "\n    blendMode " << blendName(material.blend);
-        text << "\n    cullMode " << cullName(material.cull) << "\n\n";
-        text << "    properties\n    {\n        baseColor ";
-        writeVec4(text, material.params.baseColor);
-        text << "\n        emissive ";
-        writeVec4(text, material.params.emissive);
-        text << "\n        surface ";
-        writeVec4(text, material.params.surface);
-        text << "\n        uvTransform ";
-        writeVec4(text, material.params.uvTransform);
-        text << "\n        uvAnim ";
-        writeVec4(text, material.params.uvAnim);
-        text << "\n        sequence ";
-        writeVec4(text, material.params.sequence);
-        // These vectors are technique-owned. Named aliases only covered a
-        // subset of their components and silently dropped Mirror's bump/zoom
-        // (custom0.zw) plus custom1.w. Raw vectors are understood by the
-        // parser and preserve every editor-authored value for every technique.
-        text << "\n        custom0 ";
-        writeVec4(text, material.params.custom0);
-        text << "\n        custom1 ";
-        writeVec4(text, material.params.custom1);
-        text << "\n    }\n";
 
-        bool hasGeneratedTexture = false;
-        for (u32 slot = 0; slot < MaterialSlotCount; ++slot)
-            if (material.textures[slot].file.size() > 0)
-                hasGeneratedTexture = true;
-        const bool hasTextures = !source->textures.empty() || hasGeneratedTexture;
-        if (hasTextures)
-            text << "\n    textures\n    {\n";
+        bool wroteField = false;
+
+        if (material.flags != kDefault.flags)
+        {
+            text << "    flags ";
+            writeFlags(text, material.flags);
+            text << "\n";
+            wroteField = true;
+        }
+        if (material.blend != kDefault.blend)
+        {
+            text << "    blendMode " << blendName(material.blend) << "\n";
+            wroteField = true;
+        }
+        if (material.cull != kDefault.cull)
+        {
+            text << "    cullMode " << cullName(material.cull) << "\n";
+            wroteField = true;
+        }
+
+        const struct
+        {
+            const char* name;
+            const glm::vec4* value;
+            const glm::vec4* fallback;
+        } properties[] = {
+            {"baseColor", &material.params.baseColor, &kDefault.params.baseColor},
+            {"emissive", &material.params.emissive, &kDefault.params.emissive},
+            {"surface", &material.params.surface, &kDefault.params.surface},
+            {"uvTransform", &material.params.uvTransform, &kDefault.params.uvTransform},
+            {"uvAnim", &material.params.uvAnim, &kDefault.params.uvAnim},
+            {"sequence", &material.params.sequence, &kDefault.params.sequence},
+            // Technique-owned, raw vectors rather than named aliases - see the
+            // parser's own note on why custom0/custom1 are never split into
+            // per-technique names.
+            {"custom0", &material.params.custom0, &kDefault.params.custom0},
+            {"custom1", &material.params.custom1, &kDefault.params.custom1},
+        };
+        std::ostringstream propertiesText;
+        bool hasProperties = false;
+        for (const auto& property : properties)
+        {
+            if (nearlyEqual(*property.value, *property.fallback))
+                continue;
+            propertiesText << "        " << property.name << " ";
+            writeVec4(propertiesText, *property.value);
+            propertiesText << "\n";
+            hasProperties = true;
+        }
+        if (hasProperties)
+        {
+            if (wroteField)
+                text << "\n";
+            text << "    properties\n    {\n" << propertiesText.str() << "    }\n";
+            wroteField = true;
+        }
+
+        std::ostringstream texturesText;
         for (const MaterialTextureSource& texture : source->textures)
         {
             const MaterialTexture& runtimeTexture = material.textures[texture.slot];
@@ -839,44 +942,50 @@ bool MaterialManager::save(const std::string& filename,
             if (runtimeTexture.source == TextureSource::Static && runtimeTexture.file.empty())
                 continue;
 
-            text << "        texture ";
-            writeQuoted(text, texture.name);
-            text << "\n        {\n";
-            text << "            slot " << slotName(texture.slot) << "\n";
-            text << "            type " << sourceName(runtimeTexture.source) << "\n";
+            texturesText << "        texture ";
+            writeQuoted(texturesText, texture.name);
+            texturesText << "\n        {\n";
+            texturesText << "            slot " << slotName(texture.slot) << "\n";
+            texturesText << "            type " << sourceName(runtimeTexture.source) << "\n";
             if (runtimeTexture.source == TextureSource::Static)
             {
-                text << "            file ";
-                writeQuoted(text, runtimeTexture.file);
-                text << "\n";
+                texturesText << "            file ";
+                writeQuoted(texturesText, relativizeTexturePath(runtimeTexture.file));
+                texturesText << "\n";
             }
             if (runtimeTexture.source == TextureSource::RenderTarget && !texture.target.empty())
             {
-                text << "            source ";
-                writeQuoted(text, texture.target);
-                text << "\n";
+                texturesText << "            source ";
+                writeQuoted(texturesText, texture.target);
+                texturesText << "\n";
             }
-            text << "            filter " << filterName(texture.filter) << "\n";
-            text << "            wrap " << wrapName(texture.wrap) << "\n";
+            // filter/wrap/generateMips only appear when they disagree with
+            // MaterialTextureSource's own defaults (Anisotropic/Repeat/true) -
+            // the common case authors nothing here at all.
+            if (texture.filter != Filter::Anisotropic)
+                texturesText << "            filter " << filterName(texture.filter) << "\n";
+            if (texture.wrap != Wrap::Repeat)
+                texturesText << "            wrap " << wrapName(texture.wrap) << "\n";
             // Only written when it disagrees with the slot, so a re-read gives
             // back the same material without carrying the default around.
             if (texture.colorSpace != ColorSpaceOverride::FromSlot)
-                text << "            srgb "
-                     << (texture.colorSpace == ColorSpaceOverride::sRGB ? "true" : "false") << "\n";
-            text << "            generateMips " << (texture.generateMips ? "true" : "false")
-                 << "\n";
+                texturesText << "            srgb "
+                            << (texture.colorSpace == ColorSpaceOverride::sRGB ? "true" : "false")
+                            << "\n";
+            if (!texture.generateMips)
+                texturesText << "            generateMips false\n";
             if (runtimeTexture.source == TextureSource::Sequence && !texture.frames.empty())
             {
-                text << "            frames [";
+                texturesText << "            frames [";
                 for (usize i = 0; i < texture.frames.size(); ++i)
                 {
                     if (i)
-                        text << ", ";
-                    writeQuoted(text, texture.frames[i]);
+                        texturesText << ", ";
+                    writeQuoted(texturesText, texture.frames[i]);
                 }
-                text << "]\n";
+                texturesText << "]\n";
             }
-            text << "        }\n";
+            texturesText << "        }\n";
         }
         for (u32 slot = 0; slot < MaterialSlotCount; ++slot)
         {
@@ -887,20 +996,25 @@ bool MaterialManager::save(const std::string& filename,
                     present = true;
             if (present || runtimeTexture.file.empty())
                 continue;
-            text << "        texture ";
-            writeQuoted(text, slotName(static_cast<u8>(slot)));
-            text << "\n        {\n";
-            text << "            slot " << slotName(static_cast<u8>(slot)) << "\n";
-            text << "            type Static\n            file ";
-            writeQuoted(text, runtimeTexture.file);
+            texturesText << "        texture ";
+            writeQuoted(texturesText, slotName(static_cast<u8>(slot)));
+            texturesText << "\n        {\n";
+            texturesText << "            slot " << slotName(static_cast<u8>(slot)) << "\n";
+            texturesText << "            type Static\n            file ";
             // Same defaults used by the Inspector at drop time and by a
-            // parsed MaterialTextureSource. The image must not change its
-            // filtering or UV wrap merely because the scene was reopened.
-            text << "\n            filter Anisotropic\n            wrap Repeat\n"
-                    "            generateMips true\n        }\n";
+            // parsed MaterialTextureSource, so nothing further is written -
+            // the image must not change its filtering or UV wrap merely
+            // because the scene was reopened.
+            writeQuoted(texturesText, relativizeTexturePath(runtimeTexture.file));
+            texturesText << "\n        }\n";
         }
-        if (hasTextures)
-            text << "    }\n";
+        if (!texturesText.str().empty())
+        {
+            if (wroteField)
+                text << "\n";
+            text << "    textures\n    {\n" << texturesText.str() << "    }\n";
+            wroteField = true;
+        }
 
         if (material.animCount)
             text << "\n    animations\n    {\n";

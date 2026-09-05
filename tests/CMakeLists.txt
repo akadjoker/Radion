@@ -98,6 +98,30 @@ target_link_libraries(radion_physics_ccd_tests PRIVATE radion_scene)
 add_test(NAME physics_ccd COMMAND radion_physics_ccd_tests)
 set_tests_properties(physics_ccd PROPERTIES ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
 
+add_executable(radion_ragdoll_tests RagdollTests.cpp)
+target_precompile_headers(radion_ragdoll_tests PRIVATE
+    "$<$<COMPILE_LANGUAGE:CXX>:${PROJECT_SOURCE_DIR}/runtime/core/include/PCH.h>"
+)
+target_link_libraries(radion_ragdoll_tests PRIVATE radion_scene)
+add_test(NAME ragdoll COMMAND radion_ragdoll_tests)
+set_tests_properties(ragdoll PROPERTIES ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
+
+add_executable(radion_fracture_tests FractureTests.cpp)
+target_precompile_headers(radion_fracture_tests PRIVATE
+    "$<$<COMPILE_LANGUAGE:CXX>:${PROJECT_SOURCE_DIR}/runtime/core/include/PCH.h>"
+)
+target_link_libraries(radion_fracture_tests PRIVATE radion_scene)
+add_test(NAME fracture COMMAND radion_fracture_tests)
+set_tests_properties(fracture PROPERTIES ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
+
+add_executable(radion_compound_collider_tests CompoundColliderTests.cpp)
+target_precompile_headers(radion_compound_collider_tests PRIVATE
+    "$<$<COMPILE_LANGUAGE:CXX>:${PROJECT_SOURCE_DIR}/runtime/core/include/PCH.h>"
+)
+target_link_libraries(radion_compound_collider_tests PRIVATE radion_scene)
+add_test(NAME compound_collider COMMAND radion_compound_collider_tests)
+set_tests_properties(compound_collider PROPERTIES ENVIRONMENT "ASAN_OPTIONS=detect_leaks=0")
+
 add_executable(radion_vehicle_tests VehicleTests.cpp)
 target_precompile_headers(radion_vehicle_tests PRIVATE
     "$<$<COMPILE_LANGUAGE:CXX>:${PROJECT_SOURCE_DIR}/runtime/core/include/PCH.h>"

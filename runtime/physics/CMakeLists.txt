@@ -20,6 +20,7 @@ set(RADION_PHYSICS_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/src/dynamics/MouseJoint.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/dynamics/UniversalJoint.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/dynamics/WheelJoint.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/dynamics/ConeTwistJoint.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/softbody/SoftBody.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/character/CharacterBody.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/character/CharacterRigidBody.cpp

@@ -1,0 +1,13 @@
+{
+    "activeScene": "Scenes/NewScene.scene.json",
+    "assetRoot": "Assets",
+    "format": "radion-project",
+    "name": "ghotic",
+    "scenes": [
+        "Scenes/NewScene.scene.json"
+    ],
+    "searchPaths": [
+        "/media/projectos/projects/cpp/Radion/assets/projects/ghotic/Assets"
+    ],
+    "version": 1
+}

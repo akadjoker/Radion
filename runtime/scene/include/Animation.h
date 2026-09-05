@@ -53,9 +53,38 @@ public:
     // a bone set through setBoneLocalPose() (or an IK chain's target, moved
     // by the caller through ikChain()) is not overwritten by playback next
     // frame. IK chains and the skinning palette are still rebuilt every
-    // frame either way, so a dragged IK target keeps solving live.
+    // frame either way (see suppressIK() for the one caller that needs
+    // otherwise), so a dragged IK target keeps solving live.
     void setPoseEditMode(bool enabled);
     bool poseEditMode() const;
+
+    // Independent of pose edit mode: a ragdoll writes mLocalPose from
+    // physics every frame through setBoneLocalPose(), the same path
+    // AnimationPanel's hand-posing uses, but has no IK chains of its own and
+    // wants none running over its result - a foot IK chain left on the
+    // skeleton would pull a fallen leg straight again on top of what the
+    // RigidBody actually did. Suppressing IK only, not the whole pose
+    // resample poseEditMode() also skips, is what lets the two callers of
+    // pose edit mode disagree about IK without disagreeing about anything
+    // else. mLocalPose/the skinning palette are unaffected either way.
+    void setSuppressIK(bool suppress);
+    bool suppressIK() const;
+
+    // What a Ragdoll uses instead of pose edit mode: update() skips clip
+    // sampling AND IK the same way pose edit mode does, but keeps calling
+    // Skeleton::evaluate() every frame to rebuild the skinning palette from
+    // whatever setBoneLocalPose() last wrote - the "update the skin, not the
+    // frame" split Animation.cpp's own clip-sampling block already draws
+    // between resampling mLocalPose and the unconditional evaluate() right
+    // after it. Distinct from pose edit mode so the two never fight over the
+    // same bool: AnimationPanel's hand-posing and a live ragdoll are
+    // different callers that could in principle both want the object at
+    // once, and this keeps them independent. A clip mid-play when this turns
+    // on is left exactly where it was (mTime untouched, nothing stopped) and
+    // resumes there the moment this turns back off - the layer never knew
+    // the pose stopped moving.
+    void setSkinOnly(bool skinOnly);
+    bool skinOnly() const;
 
     // Writes one bone's local pose directly. Only meaningful in pose edit
     // mode - a bound clip's next update() would recompute over it otherwise.
@@ -78,6 +107,8 @@ private:
     std::vector<glm::mat4> mPrevPalette;
     std::vector<IKChain> mIKChains;
     bool mPoseEditMode = false;
+    bool mSuppressIK = false;
+    bool mSkinOnly = false;
 };
 
 } // namespace Radion

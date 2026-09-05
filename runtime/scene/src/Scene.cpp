@@ -7,13 +7,19 @@
 #include "AssetManager.h"
 #include "AudioEngine.h"
 #include "Behavior.h"
+#include "BoxCollider.h"
+#include "CapsuleCollider.h"
 #include "DebugDraw3D.h"
 #include "FileSystem.h"
 #include "GPUCaps.h"
 #include "Log.h"
 #include "MaterialManager.h"
+#include "MeshCollider.h"
 #include "NavMeshSurface.h"
 #include "ObstacleComponent.h"
+#include "PlaneCollider.h"
+#include "SphereCollider.h"
+#include "Octree.h"
 #include "ParticleEffectPool.h"
 #include "GPUProfiler.h"
 #include "Profiler.h"
@@ -543,6 +549,14 @@ void Scene::update(f32 deltaTime)
         for (BoneAttachment* attachment : mBoneAttachments)
             if (attachment->active() && attachment->owner()->isActiveInHierarchy())
                 attachment->update();
+        // After BoneAttachment, not folded into the same loop: it reads a
+        // MorphRenderer's blended pose, and MorphRenderer runs earlier in
+        // the generic "Component update" pass above (onUpdate), the same
+        // reason BoneAttachment itself runs after Animator's update rather
+        // than in that same generic pass.
+        for (TagAttachment* attachment : mTagAttachments)
+            if (attachment->active() && attachment->owner()->isActiveInHierarchy())
+                attachment->update();
     }
     // Obstacle transforms follow their owner unconditionally, in and out of
     // Play - the shape has to track the gizmo while the scene is being
@@ -587,6 +601,12 @@ void Scene::update(f32 deltaTime)
         for (Physics::RigidBody* body : mRigidBodies)
             if (body->simulating() && body->ownerMoved())
                 body->pushOwnerPose();
+        // Before the step, not after: a dragged collider's shape has to be
+        // right before this same frame's broadphase/narrowphase read it, the
+        // same reason ownerMoved()/pushOwnerPose() above run first too.
+        for (Physics::RigidBody* body : mRigidBodies)
+            if (body->simulating())
+                body->refreshColliderShapeIfMoved();
         if (!mRunningInEditor)
         {
             updatePhysics(mDeltaTime);
@@ -1780,6 +1800,9 @@ void Scene::componentAdded(Component* component)
     case ComponentType::BoneAttachment:
         mBoneAttachments.push_back(static_cast<BoneAttachment*>(component));
         break;
+    case ComponentType::TagAttachment:
+        mTagAttachments.push_back(static_cast<TagAttachment*>(component));
+        break;
     case ComponentType::Terrain:
         mTerrains.push_back(static_cast<Terrain*>(component));
         break;
@@ -1831,6 +1854,13 @@ void Scene::componentAdded(Component* component)
     case ComponentType::Waypoints:
         addWaypoints(*static_cast<Waypoints*>(component));
         break;
+    case ComponentType::BoxCollider:
+    case ComponentType::SphereCollider:
+    case ComponentType::CapsuleCollider:
+    case ComponentType::PlaneCollider:
+    case ComponentType::MeshCollider:
+        notifyColliderShapeChanged(*component->owner());
+        break;
     default:
         break;
     }
@@ -1881,6 +1911,9 @@ void Scene::componentRemoved(Component* component)
         break;
     case ComponentType::BoneAttachment:
         removePointer(mBoneAttachments, static_cast<BoneAttachment*>(component));
+        break;
+    case ComponentType::TagAttachment:
+        removePointer(mTagAttachments, static_cast<TagAttachment*>(component));
         break;
     case ComponentType::Terrain:
         removePointer(mTerrains, static_cast<Terrain*>(component));
@@ -1934,6 +1967,13 @@ void Scene::componentRemoved(Component* component)
         break;
     case ComponentType::Waypoints:
         removeWaypoints(*static_cast<Waypoints*>(component));
+        break;
+    case ComponentType::BoxCollider:
+    case ComponentType::SphereCollider:
+    case ComponentType::CapsuleCollider:
+    case ComponentType::PlaneCollider:
+    case ComponentType::MeshCollider:
+        notifyColliderShapeChanged(*component->owner(), component);
         break;
     default:
         break;
@@ -2272,6 +2312,74 @@ bool bodyCollides(const RigidBody* body)
 {
     return body && body->shape() && body->enabled();
 }
+
+template <class T> usize countOthers(GameObject& object, Component* excluded)
+{
+    usize count = object.componentCount<T>();
+    if (excluded && excluded->type() == T::Type && object.getComponent<T>())
+        --count; // still linked - componentRemoved() fires before unlinkComponent()
+    return count;
+}
+
+bool objectHasOwnCollider(GameObject& object, Component* excluded)
+{
+    return countOthers<BoxCollider>(object, excluded) > 0 ||
+           countOthers<SphereCollider>(object, excluded) > 0 ||
+           countOthers<CapsuleCollider>(object, excluded) > 0 ||
+           countOthers<PlaneCollider>(object, excluded) > 0 ||
+           countOthers<MeshCollider>(object, excluded) > 0;
+}
+
+// Same hue-by-type palette debugDrawPhysicsShapes() picks for a body's own
+// top-level shape, reused per child so a Compound's debugDraw shows which
+// sub-shape is which instead of every child inheriting the single yellow
+// the Compound case itself would otherwise pick.
+Color colorForDynamicShapeType(ShapeType type)
+{
+    switch (type)
+    {
+    case ShapeType::Sphere:     return Color(80, 220, 200, 255);
+    case ShapeType::Box:        return Color(110, 220, 90, 255);
+    case ShapeType::Capsule:    return Color(220, 110, 220, 255);
+    case ShapeType::ConvexHull: return Color(230, 150, 60, 255);
+    case ShapeType::Compound:   return Color(220, 220, 60, 255);
+    default:                    return Color::White;
+    }
+}
+
+// Descends a Compound recursively so every leaf shape draws with its own
+// type's colour instead of every child inheriting the single flat colour a
+// plain debugDraw(transform, color) call would otherwise hand every one of
+// them. `dim` reapplies the same sleep-brightness scale
+// debugDrawPhysicsShapes() computed once for the body's own top-level
+// colour; `perChildColor` is false for a Static/Kinematic body, which draws
+// every child in the one flat colour its body type picked - only a Dynamic
+// body's shape-type hue varies per child.
+void debugDrawShapeRecursive(const CollisionShape& shape, const glm::mat4& transform,
+                             Color flatColor, bool dim, bool perChildColor)
+{
+    if (shape.type() != ShapeType::Compound)
+    {
+        shape.debugDraw(transform, flatColor);
+        return;
+    }
+    const CompoundShape& compound = static_cast<const CompoundShape&>(shape);
+    for (u32 i = 0; i < compound.childCount(); ++i)
+    {
+        const CompoundShape::Child& child = compound.childAt(i);
+        Color childColor = flatColor;
+        if (perChildColor)
+        {
+            childColor = colorForDynamicShapeType(child.shape->type());
+            if (dim)
+                childColor = Color(static_cast<u8>(childColor.r() / 3),
+                                   static_cast<u8>(childColor.g() / 3),
+                                   static_cast<u8>(childColor.b() / 3), 255);
+        }
+        debugDrawShapeRecursive(*child.shape, transform * child.localTransform, childColor, dim,
+                                perChildColor);
+    }
+}
 } // namespace
 
 // ----------------------------------------------------------------- bodies
@@ -2287,11 +2395,14 @@ void Scene::addBody(RigidBody& body)
         return;
     if (body.mScene)
         body.mScene->removeBody(body);
-    if (body.shape() && body.isDynamic() &&
-        (body.shape()->type() == ShapeType::Trimesh || body.shape()->type() == ShapeType::Plane))
+    if (body.isDynamic() && !CollisionShape::isDynamicSafe(body.shape()))
     {
-        Log::error("Scene: a dynamic body cannot use a static collision shape");
-        return;
+        const GameObject* owner = body.owner();
+        Log::error("Scene: '%s' is Dynamic but its collider is concave (Trimesh/Plane) - the "
+                  "shape is dropped, so the object falls with no collision; turn Convex on in "
+                  "its MeshCollider or set the body back to Static/Kinematic",
+                  owner ? owner->name().c_str() : "?");
+        body.setShape(nullptr);
     }
     body.mScene = this;
     body.mBodyKey = mNextBodyKey++;
@@ -2367,6 +2478,98 @@ void Scene::removeBody(RigidBody& body)
             info.bodyA = info.bodyB = nullptr;
     body.mScene = nullptr;
     body.mBodyKey = 0;
+}
+
+void Scene::notifyColliderShapeChanged(GameObject& colliderOwner, Component* removing)
+{
+    // The whole branch is on its way out (Scene::destroy(), draining in
+    // flushChanges()): unregisterBranch() removes a real ancestor RigidBody
+    // before the colliders under it, so by the time a collider's own removal
+    // reaches here that body's mScene is already null - rebuilding its shape
+    // would be wasted work on a body nothing simulates anymore, and can log
+    // an unsafe-shape error that describes nothing real. Nothing under this
+    // GameObject outlives flushChanges(), so there is nothing to rebuild for.
+    if (colliderOwner.mPendingDestroyQueued)
+        return;
+
+    // Deferred rather than refused: unlike addBody()/removeBody(), a collider
+    // edit is not itself something the caller chose to do mid-step - it can
+    // arrive from mPhysicsStepCallback, which fires with the flag still set,
+    // or from anything a future caller runs from inside a step. `removing` is
+    // never carried into the queue: by the time it drains, GameObject::
+    // removeComponent() has already unlinked and freed that component
+    // regardless of mPhysicsStepping (only Scene's own body arrays are
+    // step-guarded), so a bare re-check with `removing` cleared back to null
+    // sees the same answer safely.
+    if (mPhysicsStepping)
+    {
+        if (!colliderOwner.mColliderShapeDirtyQueued)
+        {
+            colliderOwner.mColliderShapeDirtyQueued = true;
+            mColliderShapeDirty.push_back(colliderOwner.id());
+        }
+        return;
+    }
+
+    // A real ancestor RigidBody (this object's own, or one above it) already
+    // compounds every descendant collider stopping only at a nested
+    // RigidBody, so its own rebuild picks this change up too. An implicit
+    // body never does - see rebuildColliderShape()'s includeDescendants note
+    // - so it is not this collider's body and the walk keeps going past it.
+    for (GameObject* ancestor = &colliderOwner; ancestor; ancestor = ancestor->parent())
+    {
+        RigidBody* body = ancestor->getComponent<RigidBody>();
+        if (!body || body->isImplicit())
+            continue;
+        body->rebuildColliderShape(true, removing);
+        return;
+    }
+
+    // No real RigidBody anywhere above: `colliderOwner` is, or is about to
+    // become, its own static collision body - Unity never folds a bare
+    // collider into an ancestor that has no Rigidbody either.
+    const bool hasCollider = objectHasOwnCollider(colliderOwner, removing);
+    RigidBody* implicitBody = colliderOwner.getComponent<RigidBody>();
+    if (!hasCollider)
+    {
+        if (implicitBody && implicitBody->isImplicit())
+            colliderOwner.removeComponent<RigidBody>();
+        return;
+    }
+
+    if (!implicitBody)
+    {
+        implicitBody = colliderOwner.addComponent<RigidBody>();
+        if (!implicitBody)
+            return;
+        implicitBody->setImplicit(true);
+        implicitBody->setBodyType(BodyType::Static);
+    }
+    implicitBody->rebuildColliderShape(false, removing);
+}
+
+void Scene::drainColliderShapeQueue()
+{
+    if (mColliderShapeDirty.empty())
+        return;
+    // A fresh vector rather than clearing this one afterward: draining can
+    // itself queue right back (an implicit body's own add/removeComponent
+    // reaches notifyColliderShapeChanged() again through componentAdded/
+    // Removed), and mPhysicsStepping is already false by the time this
+    // runs, so that reentrant call resolves immediately instead of
+    // re-queuing - nothing actually appends to mColliderShapeDirty here,
+    // this guards the general case regardless.
+    std::vector<u64> ids;
+    ids.swap(mColliderShapeDirty);
+    for (u64 id : ids)
+    {
+        GameObject* object = findGameObject(id);
+        if (object)
+            object->mColliderShapeDirtyQueued = false;
+        if (!object || object->mScene != this || object->disposed())
+            continue;
+        notifyColliderShapeChanged(*object);
+    }
 }
 
 void Scene::clearPhysics()
@@ -2671,7 +2874,40 @@ void Scene::setFixedStep(f32 seconds)
 
 void Scene::setSolverSettings(const ContactSolverSettings& settings)
 {
-    mContactSolver.setSettings(settings);
+    mBaseSolverSettings = settings;
+    applySolverIterations();
+}
+
+void Scene::applySolverIterations()
+{
+    ContactSolverSettings effective = mBaseSolverSettings;
+    for (const SolverIterationRequest& request : mSolverIterationRequests)
+    {
+        effective.velocityIterations = glm::max(effective.velocityIterations, request.velocityIterations);
+        effective.positionIterations = glm::max(effective.positionIterations, request.positionIterations);
+    }
+    mContactSolver.setSettings(effective);
+}
+
+u32 Scene::requestSolverIterations(u32 velocityIterations, u32 positionIterations)
+{
+    const u32 token = mNextSolverIterationToken++;
+    mSolverIterationRequests.push_back({token, velocityIterations, positionIterations});
+    applySolverIterations();
+    return token;
+}
+
+void Scene::releaseSolverIterations(u32 token)
+{
+    if (token == 0)
+        return;
+    for (auto it = mSolverIterationRequests.begin(); it != mSolverIterationRequests.end(); ++it)
+        if (it->token == token)
+        {
+            mSolverIterationRequests.erase(it);
+            applySolverIterations();
+            return;
+        }
 }
 
 void Scene::setContactEventCallback(ContactEventCallback callback, void* userData)
@@ -2841,6 +3077,26 @@ void Scene::propagateSleep()
             mIslandParent[rootB] = rootA;
     }
 
+    // A joint unites its two islands exactly like a contact does - a ragdoll's
+    // ten parts are never touching, only jointed, so without this each part
+    // is its own island: it sleeps alone, then gets woken again next step by
+    // a still-moving neighbour pulling on the joint, forever. Skipped for a
+    // single-body joint (bodyA and bodyB are the same RigidBody there) and
+    // for a static/kinematic end, same reasoning as the contact loop above.
+    for (const Joint* joint : mJoints)
+    {
+        if (!joint || !joint->enabled() || joint->singleBody())
+            continue;
+        const RigidBody* bodyA = joint->bodyA();
+        const RigidBody* bodyB = joint->bodyB();
+        if (!bodyA || !bodyB || !bodyA->isDynamic() || !bodyB->isDynamic())
+            continue;
+        const u32 rootA = islandRoot(bodyA->mStepSlot);
+        const u32 rootB = islandRoot(bodyB->mStepSlot);
+        if (rootA != rootB)
+            mIslandParent[rootB] = rootA;
+    }
+
     // An island sleeps only when EVERY body in it has gone quiet. One still
     // moving keeps the whole island awake, which is what stops a box
     // dropping out of a stack that has not finished settling.
@@ -2988,39 +3244,15 @@ void Scene::stepPhysics(f32 duration)
         RigidBody& a = *mRigidBodies[pair.a];
         RigidBody& b = *mRigidBodies[pair.b];
 
-        // A trimesh answers with one manifold per triangle touched, so the
-        // single-manifold path cannot serve it. Both go through the same
-        // vector below and become one Contact each.
+        // One manifold per touching triangle of a mesh, or per touching child
+        // of a Compound - both go through the same vector and become one
+        // Contact each, so a box wedged into a mesh corner or a compound's
+        // two overlapping children are not averaged into a single wrong
+        // normal.
         mManifolds.clear();
-        const bool aIsMesh = a.shape()->type() == ShapeType::Trimesh;
-        const bool bIsMesh = b.shape()->type() == ShapeType::Trimesh;
-        if (aIsMesh && bIsMesh)
-            continue; // two static meshes never move; nothing to solve
-        if (aIsMesh || bIsMesh)
-        {
-            const RigidBody& convex = aIsMesh ? b : a;
-            const RigidBody& mesh = aIsMesh ? a : b;
-            if (!Narrowphase::convexTrimesh(*convex.shape(), convex.transform(),
-                                            static_cast<const TrimeshShape&>(*mesh.shape()),
-                                            mesh.transform(), mManifolds, mContactMargin))
-                continue;
-            // convexTrimesh() reports convex-to-mesh. When the mesh is body A
-            // the contact's normal has to run A to B like every other pair.
-            if (aIsMesh)
-                for (ContactManifold& flipped : mManifolds)
-                {
-                    flipped.normal = -flipped.normal;
-                    flipped.buildTangents();
-                }
-        }
-        else
-        {
-            ContactManifold manifold;
-            if (!Narrowphase::collide(*a.shape(), a.transform(), *b.shape(), b.transform(),
-                                      manifold, mContactMargin))
-                continue;
-            mManifolds.push_back(manifold);
-        }
+        if (!Narrowphase::collideAll(*a.shape(), a.transform(), *b.shape(), b.transform(),
+                                     mManifolds, mContactMargin))
+            continue;
 
         const u64 key = pairKey(a, b);
         const auto existing = mContactCache.find(key);
@@ -3100,6 +3332,7 @@ void Scene::stepPhysics(f32 duration)
     // sleep deferred, so nothing has dropped out on its own in the meantime.
     propagateSleep();
     mPhysicsStepping = false;
+    drainColliderShapeQueue();
     dispatchContactEvents();
 }
 
@@ -3154,25 +3387,21 @@ void Scene::debugDrawPhysicsShapes() const
         // capsule from a box at a glance is how a wrong collider is spotted,
         // and a body that never dims is one that never settled.
         Color color = Color::Gray;
+        bool dim = false;
+        const bool perChildColor = body->isDynamic();
         if (body->bodyType() == BodyType::Kinematic)
             color = Color(230, 200, 60, 255);
-        else if (body->isDynamic())
+        else if (perChildColor)
         {
-            switch (body->shape()->type())
-            {
-            case ShapeType::Sphere:  color = Color(80, 220, 200, 255); break;
-            case ShapeType::Box:     color = Color(110, 220, 90, 255); break;
-            case ShapeType::Capsule: color = Color(220, 110, 220, 255); break;
-            case ShapeType::ConvexHull: color = Color(230, 150, 60, 255); break;
-            default:                 color = Color::White; break;
-            }
+            color = colorForDynamicShapeType(body->shape()->type());
             // Asleep is the same colour at a third of the brightness, so a
             // stack settling reads as the whole tower dimming together.
-            if (!body->awake())
+            dim = !body->awake();
+            if (dim)
                 color = Color(static_cast<u8>(color.r() / 3), static_cast<u8>(color.g() / 3),
                               static_cast<u8>(color.b() / 3), 255);
         }
-        body->shape()->debugDraw(body->transform(), color);
+        debugDrawShapeRecursive(*body->shape(), body->transform(), color, dim, perChildColor);
     }
 }
 
@@ -3416,6 +3645,7 @@ bool Scene::raycast(const Ray& ray, f32 maxDistance, const QueryFilter& filter,
         hit.point = shapeHit.point;
         hit.normal = shapeHit.normal;
         hit.distance = shapeHit.distance;
+        hit.gameObject = body->owner();
         found = true;
     }
     return found;

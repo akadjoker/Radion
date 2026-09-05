@@ -1,0 +1,100 @@
+class Game:
+    zombie_prefab = "Scenes/zombie.rprefab"
+    max_spawn_points = 32
+    max_pickups = 32
+    zombie_name_prefix = "zombie_"
+    dead_zombie_name_prefix = "dead_"
+    status_log_interval = 1.0
+    _paused = False
+    _zombies = []
+    _status_timer = 0.0
+
+    def on_start(self):
+        self._spawn_zombies()
+
+    def _find_spawn_points(self):
+        points = []
+        i = 0
+        while i < self.max_spawn_points:
+            spawn = self.scene.find("spawn_" + str(i))
+            if spawn == None:
+                break
+            points.append(spawn)
+            i = i + 1
+        return points
+
+    def _spawn_zombies(self):
+        self._zombies = []
+        spawn_points = self._find_spawn_points()
+        i = 0
+        while i < spawn_points.len():
+            spawn = spawn_points[i]
+            # Parented at the scene root (None), not under "Game": a
+            # zombie parented under this object would inherit Game's own
+            # transform, and set_position() is LOCAL - wrong the moment
+            # Game itself is not sitting at the world origin with identity
+            # rotation/scale. set_global_position() is what actually lands
+            # a zombie on its spawn point regardless of either transform.
+            zombie = self.scene.instantiate(self.zombie_prefab, None)
+            if zombie != None:
+                zombie.set_global_position(spawn.get_global_position())
+                zombie.set_name(self.zombie_name_prefix + str(i))
+                self._zombies.append(zombie)
+            i = i + 1
+        print("Game: spawned " + str(self._zombies.len()) + " zombies")
+
+    def _despawn_zombies(self):
+        i = 0
+        while i < self._zombies.len():
+            zombie = self._zombies[i]
+            if not zombie.is_disposed():
+                zombie.dispose()
+            i = i + 1
+        self._zombies = []
+
+    def _reset_pickups(self):
+        i = 0
+        while i < self.max_pickups:
+            pickup = self.scene.find("pickup_" + str(i))
+            if pickup == None:
+                break
+            pickup.set_active(True)
+            i = i + 1
+
+    def _count_alive(self):
+        # Death is marked by renaming (zombie.zen's _die()), not by
+        # deactivating - a dead zombie must stay active so its Ragdoll
+        # component keeps updating every frame.
+        alive = 0
+        i = 0
+        while i < self._zombies.len():
+            zombie = self._zombies[i]
+            if not zombie.is_disposed() and not zombie.get_name().starts_with(self.dead_zombie_name_prefix):
+                alive = alive + 1
+            i = i + 1
+        return alive
+
+    def _restart(self):
+        print("Game: restarting")
+        self._despawn_zombies()
+        self._reset_pickups()
+        self._spawn_zombies()
+
+    def on_update(self, dt):
+        if Input.is_key_pressed(KEY_R):
+            self._restart()
+
+        if Input.is_key_pressed(KEY_SPACE):
+            self._paused = not self._paused
+            if self._paused:
+                print("Game: paused (log only - no scene-wide pause binding exists yet)")
+            else:
+                print("Game: resumed")
+
+        if self._paused:
+            return
+
+        self._status_timer = self._status_timer + dt
+        if self._status_timer >= self.status_log_interval:
+            self._status_timer = 0.0
+            print("Game: zombies alive = " + str(self._count_alive()) + " / " + str(self._zombies.len()))

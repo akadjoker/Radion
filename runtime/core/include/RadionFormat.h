@@ -18,6 +18,7 @@ constexpr u32 StaticMeshMagic = 0x5253544D;  // RSTM
 constexpr u32 SkeletonMagic = 0x4C4B5352;  // RSKL
 constexpr u32 AnimationMagic = 0x4D4E4152; // RANM
 constexpr u32 NavMeshMagic = 0x56414E52;   // RNAV
+constexpr u32 MorphAnimationMagic = 0x4E415652; // RVAN - vertex/morph animation, own file
 constexpr u16 VersionMajor = 1;
 constexpr u16 VersionMinor = 0;
 constexpr u32 Version = (static_cast<u32>(VersionMajor) << 16) | VersionMinor;
@@ -43,7 +44,14 @@ enum Chunk : u32
     Track = 0x4B415254,         // TRAK
     Keys = 0x5359454B,          // KEYS
     NavData = 0x41544144,       // DATA - raw dtNavMesh tile bytes
-    NavDebugTriangles = 0x52544144 // DATR - debug-draw triangles
+    NavDebugTriangles = 0x52544144, // DATR - debug-draw triangles
+    VertexFrames = 0x4D524656,  // VFRM - MD2/MD3-style per-vertex morph frames
+    Tags = 0x53474154,          // TAGS - named per-frame attachment points
+    // Same bits as MorphAnimationMagic, same convention as SkeletonLink
+    // reusing SkeletonMagic: a chunk inside RMSH naming the .rvan file that
+    // carries this mesh's vertex animation, the same way SkeletonLink names
+    // the .rskel.
+    MorphLink = 0x4E415652      // RVAN
 };
 
 enum class VertexSemantic : u8

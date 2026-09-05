@@ -5,6 +5,7 @@
 #include "ImGuiFileDialog.h"
 #include "Mesh.h" // MeshHandle
 #include "MeshPreview.h"
+#include "Types.h"
 
 #include <glm/vec3.hpp>
 #include <string>
@@ -14,6 +15,7 @@ namespace Radion::Physics
 {
 class RigidBody;
 class Joint;
+enum class RagdollPart : u8;
 }
 
 namespace Radion
@@ -92,7 +94,6 @@ private:
     void drawComponentList(GameObject& object);
     void drawMeshRenderer(GameObject& object, class MeshRenderer& renderer);
     void drawMeshMaterial(class MeshRenderer& renderer);
-    bool drawMaterialFields(struct Material& material);
     // Gives one submesh its own material slot, copied from whatever it
     // shares today, so editing it stops reaching every other submesh still
     // on the old slot - see the slot-sharing note on drawMeshMaterial().
@@ -109,6 +110,11 @@ private:
     void drawThirdPersonComponent(GameObject& object, class ThirdPerson& camera);
     void drawSelfDestroyComponent(GameObject& object, class SelfDestroy& selfDestroy);
     void drawColliderComponent(GameObject& object, class Collider& collider);
+    void drawBoxColliderComponent(class BoxCollider& collider);
+    void drawSphereColliderComponent(class SphereCollider& collider);
+    void drawCapsuleColliderComponent(class CapsuleCollider& collider);
+    void drawPlaneColliderComponent(GameObject& object, class PlaneCollider& collider);
+    void drawMeshColliderComponent(GameObject& object, class MeshCollider& collider);
     void drawRigidBodyComponent(GameObject& object, Physics::RigidBody& body);
     void drawJointComponent(GameObject& object, Physics::Joint& joint);
     void drawWaypointsComponent(GameObject& object, class Waypoints& waypoints);
@@ -116,6 +122,12 @@ private:
     void drawAgentComponent(class Agent& agent);
     void drawAgentBehaviors(class Agent& agent);
     void drawObstacleComponent(class Obstacle& obstacle);
+    void drawRagdollComponent(GameObject& object, class Ragdoll& ragdoll);
+    void drawRagdollPart(GameObject& object, class Ragdoll& ragdoll, Physics::RagdollPart part);
+    void drawSoftBodyComponent(class SoftBody& softBody);
+    void drawFractureComponent(class Fracture& fracture);
+    void drawMorphRendererComponent(class MorphRenderer& renderer);
+    void drawTagAttachmentComponent(class TagAttachment& attachment);
     void drawZenBehaviourComponent(GameObject& object, class ZenBehaviour& behaviour);
     void drawZenBehaviourProperties(class ZenBehaviour& behaviour);
     void resetPrimitiveSettings(PrimitiveKind kind);
@@ -175,6 +187,19 @@ private:
     // ever logged before, so a failure looked exactly like nothing having
     // happened at all.
     std::string mNewAnimatorError;
+
+    // Which RagdollPart the open "Select Ragdoll Bone" (bone) or "Select
+    // Ragdoll Parent" (parent reassignment) popup is for - a second target
+    // field rather than reusing mBoneFilter's popup, since a ragdoll's own
+    // bone picker and BoneAttachment's need to stay open to two different
+    // named popups at once without one stealing the other's result.
+    s32 mRagdollBonePickTarget = -1;
+    s32 mRagdollParentPickTarget = -1;
+    // The object drawRagdollComponent() last drew for - a selection change
+    // has to drop EditorApplication::ragdollPartTarget(), same reason
+    // AnimationPanel clears animationPoseTarget() when mEditingAnimator
+    // stops matching the selection.
+    u64 mRagdollObjectId = 0;
 };
 
 } // namespace Radion

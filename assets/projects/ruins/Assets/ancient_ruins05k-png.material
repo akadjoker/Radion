@@ -1,0 +1,296 @@
+material "Ground"
+{
+    flags [ReceiveShadow, TwoSided, Lit]
+    blendMode Opaque
+    cullMode Back
+
+    properties
+    {
+        baseColor (1, 1, 1, 1)
+        emissive (0, 0, 0, 0)
+        surface (0, 1, 0.5, 1.01)
+        uvTransform (1, 1, 0, 0)
+        uvAnim (0, 0, 0, 0)
+        sequence (0, 0, 0, 0)
+        custom0 (0, 0, 0, 1)
+        custom1 (0, 0.05, 0, 0)
+    }
+
+    textures
+    {
+        texture "Albedo"
+        {
+            slot Albedo
+            type Static
+            file "ancient_ruins05k-png_textures/embedded_3841688.png"
+            filter Anisotropic
+            wrap Repeat
+            generateMips true
+        }
+        texture "Normal"
+        {
+            slot Normal
+            type Static
+            file "ancient_ruins05k-png_textures/embedded_610656.png"
+            filter Anisotropic
+            wrap Repeat
+            generateMips true
+        }
+        texture "Surface"
+        {
+            slot Surface
+            type Static
+            file "ancient_ruins05k-png_textures/embedded_4512356.png"
+            filter Anisotropic
+            wrap Repeat
+            generateMips true
+        }
+    }
+}
+
+material "Grass"
+{
+    flags [CastShadow, ReceiveShadow, TwoSided, AlphaTest, Lit]
+    blendMode Opaque
+    cullMode Back
+
+    properties
+    {
+        baseColor (1, 1, 1, 1)
+        emissive (0, 0, 0, 1)
+        surface (0.910963, 0, 0.401571, 1)
+        uvTransform (1, 1, 0, 0)
+        uvAnim (0, 0, 0, 0)
+        sequence (0, 0, 0, 0)
+        custom0 (0, 0, 0, 0)
+        custom1 (0, 0, 0, 0)
+    }
+
+    textures
+    {
+        texture "Albedo"
+        {
+            slot Albedo
+            type Static
+            file "ancient_ruins05k-png_textures/embedded_1441308.png"
+            filter Anisotropic
+            wrap Repeat
+            generateMips true
+        }
+    }
+}
+
+material "Grass_2"
+{
+    flags [CastShadow, ReceiveShadow, TwoSided, AlphaTest, Lit]
+    blendMode Opaque
+    cullMode Back
+
+    properties
+    {
+        baseColor (1, 1, 1, 1)
+        emissive (0, 0, 0, 1)
+        surface (0.926573, 0, 0.480569, 1)
+        uvTransform (1, 1, 0, 0)
+        uvAnim (0, 0, 0, 0)
+        sequence (0, 0, 0, 0)
+        custom0 (0, 0, 0, 0)
+        custom1 (0, 0, 0, 0)
+    }
+
+    textures
+    {
+        texture "Albedo"
+        {
+            slot Albedo
+            type Static
+            file "ancient_ruins05k-png_textures/embedded_1633576.png"
+            filter Anisotropic
+            wrap Repeat
+            generateMips true
+        }
+    }
+}
+
+material "Sculpture"
+{
+    flags [CastShadow, ReceiveShadow, TwoSided, Lit, MetallicRoughnessMap]
+    blendMode Opaque
+    cullMode Back
+
+    properties
+    {
+        baseColor (1, 1, 1, 1)
+        emissive (0, 0, 0, 1)
+        surface (0.2, 1, 0.5, 1.9)
+        uvTransform (1, 1, 0, 0)
+        uvAnim (0, 0, 0, 0)
+        sequence (0, 0, 0, 0)
+        custom0 (0, 0, 0, 0)
+        custom1 (0, 0.05, 0, 0)
+    }
+
+    textures
+    {
+        texture "Albedo"
+        {
+            slot Albedo
+            type Static
+            file "ancient_ruins05k-png_textures/embedded_1890964.png"
+            filter Anisotropic
+            wrap Repeat
+            generateMips true
+        }
+        texture "Normal"
+        {
+            slot Normal
+            type Static
+            file "ancient_ruins05k-png_textures/embedded_2313016.png"
+            filter Anisotropic
+            wrap Repeat
+            generateMips true
+        }
+        texture "Surface"
+        {
+            slot Surface
+            type Static
+            file "ancient_ruins05k-png_textures/embedded_10092120.png"
+            filter Anisotropic
+            wrap Repeat
+            generateMips true
+        }
+    }
+}
+
+material "Stones"
+{
+    flags [CastShadow, ReceiveShadow, TwoSided, Reflection, Lit, MetallicRoughnessMap]
+    blendMode Opaque
+    cullMode Back
+
+    properties
+    {
+        baseColor (1, 1, 1, 1)
+        emissive (0, 0, 0, 1)
+        surface (1, 0.01, 0.5, 1.92)
+        uvTransform (1, 1, 0, 0)
+        uvAnim (0, 0, 0, 0)
+        sequence (0, 0, 0, 0)
+        custom0 (0, 0, 0, 0)
+        custom1 (0, 0.05, 0, 0)
+    }
+
+    textures
+    {
+        texture "Albedo"
+        {
+            slot Albedo
+            type Static
+            file "ancient_ruins05k-png_textures/embedded_8132804.png"
+            filter Anisotropic
+            wrap Repeat
+            generateMips true
+        }
+        texture "Normal"
+        {
+            slot Normal
+            type Static
+            file "ancient_ruins05k-png_textures/embedded_10576472.png"
+            filter Anisotropic
+            wrap Repeat
+            generateMips true
+        }
+        texture "Surface"
+        {
+            slot Surface
+            type Static
+            file "ancient_ruins05k-png_textures/embedded_8520240.png"
+            filter Anisotropic
+            wrap Repeat
+            generateMips true
+        }
+    }
+}
+
+material "Leaves"
+{
+    flags [CastShadow, ReceiveShadow, TwoSided, AlphaTest, Lit]
+    blendMode Opaque
+    cullMode Back
+
+    properties
+    {
+        baseColor (1, 1, 1, 1)
+        emissive (0, 0, 0, 1)
+        surface (1, 0, 0.784405, 1)
+        uvTransform (1, 1, 0, 0)
+        uvAnim (0, 0, 0, 0)
+        sequence (0, 0, 0, 0)
+        custom0 (0, 0, 0, 0)
+        custom1 (0, 0.05, 0, 0)
+    }
+
+    textures
+    {
+        texture "Albedo"
+        {
+            slot Albedo
+            type Static
+            file "ancient_ruins05k-png_textures/embedded_8976380.png"
+            filter Anisotropic
+            wrap Repeat
+            generateMips true
+        }
+    }
+}
+
+material "Tree"
+{
+    flags [CastShadow, ReceiveShadow, TwoSided, Lit, MetallicRoughnessMap]
+    blendMode Opaque
+    cullMode Back
+
+    properties
+    {
+        baseColor (1, 1, 1, 1)
+        emissive (0, 0, 0, 1)
+        surface (1, 0, 0.5, 1)
+        uvTransform (1, 1, 0, 0)
+        uvAnim (0, 0, 0, 0)
+        sequence (0, 0, 0, 0)
+        custom0 (0, 0, 0, 0)
+        custom1 (0, 0, 0, 0)
+    }
+
+    textures
+    {
+        texture "Albedo"
+        {
+            slot Albedo
+            type Static
+            file "ancient_ruins05k-png_textures/embedded_3400388.png"
+            filter Anisotropic
+            wrap Repeat
+            generateMips true
+        }
+        texture "Normal"
+        {
+            slot Normal
+            type Static
+            file "ancient_ruins05k-png_textures/embedded_9446624.png"
+            filter Anisotropic
+            wrap Repeat
+            generateMips true
+        }
+        texture "Surface"
+        {
+            slot Surface
+            type Static
+            file "ancient_ruins05k-png_textures/embedded_9110640.png"
+            filter Anisotropic
+            wrap Repeat
+            generateMips true
+        }
+    }
+}
+

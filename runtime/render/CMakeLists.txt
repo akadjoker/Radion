@@ -16,6 +16,7 @@ add_library(radion_render
     src/MaterialManager.cpp
     src/MeshLoader.cpp
     src/MorphAnimation.cpp
+    src/MorphAnimationIO.cpp
     src/MeshClipper.cpp
     src/ObjImporter.cpp
     src/OgreMeshImporter.cpp
@@ -65,18 +66,13 @@ add_library(radion_render
     src/Sky.cpp
     src/Renderer.cpp
     src/ImGuiLayer.cpp
+    src/FbxImporter.cpp
+    src/ofbx.cpp
     ${IMGUI_SOURCES}
 )
 
-if(RADION_ENABLE_FBX_LOADER)
-    target_sources(radion_render PRIVATE
-        src/FbxImporter.cpp
-        src/ofbx.cpp
-    )
-    target_compile_definitions(radion_render PUBLIC RADION_ENABLE_FBX_LOADER=1)
-    set_source_files_properties(src/ofbx.cpp PROPERTIES
-        COMPILE_OPTIONS "-Wno-unused-parameter;-Wno-unused-variable;-Wno-sign-compare")
-endif()
+set_source_files_properties(src/ofbx.cpp PROPERTIES
+    COMPILE_OPTIONS "-Wno-unused-parameter;-Wno-unused-variable;-Wno-sign-compare")
 
  
 set_source_files_properties(${PROJECT_SOURCE_DIR}/vendor/xatlas/xatlas.cpp

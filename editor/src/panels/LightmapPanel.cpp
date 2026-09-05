@@ -8,7 +8,6 @@
 #include "GameObject.h"
 #include "Light.h"
 #include "Log.h"
-#include "MaterialManager.h"
 #include "MeshRenderer.h"
 #include "Scene.h"
 
@@ -204,15 +203,13 @@ void LightmapPanel::drawUnwrapSection(MeshRenderer& renderer, MeshData& data)
             // the bake then refuses to run for a reason nothing explains.
             const std::string base = meshOutputBase(renderer);
             const std::string meshOutput = base + ".rmesh";
-            const std::string materialOutput = base + ".material";
             if (base.empty() || !Assets().saveMesh(data, meshOutput))
                 Log::error("LightmapPanel: UV2 generated but '%s' could not be written - saving "
                            "the scene now would lose it",
                            meshOutput.c_str());
             else
             {
-                if (!data.materials.empty())
-                    MaterialManager::getSingleton().save(materialOutput, data.materials);
+                // saveMesh() already wrote the .material sidecar next to it.
                 Assets().registerMeshDesc(renderer.mesh(), MeshDesc::fromFile(meshOutput));
                 Log::info("LightmapPanel: UV2 generated, mesh written to '%s'",
                           meshOutput.c_str());

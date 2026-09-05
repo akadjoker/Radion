@@ -1,0 +1,182 @@
+material "M_Firefly"
+{
+    flags [Skinned, Lit]
+    blendMode Opaque
+    cullMode Back
+
+    properties
+    {
+        baseColor (1, 1, 1, 1)
+        emissive (1, 0.818627, 0.818627, 11.9)
+        surface (1, 0, 0.5, 1)
+        uvTransform (1, 1, 0, 0)
+        uvAnim (0, 0, 0, 0)
+        sequence (0, 0, 0, 0)
+        custom0 (0, 0, 0, 1)
+        custom1 (0, 0.05, 0, 0)
+    }
+
+    textures
+    {
+        texture "Albedo"
+        {
+            slot Albedo
+            type Static
+            file "lowpoly_firefly-lowres-texture_textures/embedded_456776.jpg"
+            filter Anisotropic
+            wrap Repeat
+            generateMips true
+        }
+        texture "Surface"
+        {
+            slot Surface
+            type Static
+            file "lowpoly_firefly-lowres-texture_textures/embedded_461680.jpg"
+            filter Anisotropic
+            wrap Repeat
+            generateMips true
+        }
+        texture "Emissive"
+        {
+            slot Emissive
+            type Static
+            file "lowpoly_firefly-lowres-texture_textures/embedded_462816.jpg"
+            filter Anisotropic
+            wrap Repeat
+            generateMips true
+        }
+    }
+}
+
+material "M_Firefly_Wing"
+{
+    flags [Skinned, Lit]
+    blendMode Alpha
+    cullMode Back
+
+    properties
+    {
+        baseColor (1, 1, 1, 1)
+        emissive (0.366163, 0.367647, 0.355032, 1)
+        surface (0.209518, 0, 0.5, 1)
+        uvTransform (1, 1, 0, 0)
+        uvAnim (0, 0, 0, 0)
+        sequence (0, 0, 0, 0)
+        custom0 (0, 0, 0, 0)
+        custom1 (0, 0.05, 0, 0)
+    }
+
+    textures
+    {
+        texture "Albedo"
+        {
+            slot Albedo
+            type Static
+            file "lowpoly_firefly-lowres-texture_textures/embedded_466408.jpg"
+            filter Anisotropic
+            wrap Repeat
+            generateMips true
+        }
+    }
+}
+
+material "M_Firefly"
+{
+    flags [Skinned, Lit]
+    blendMode Opaque
+    cullMode Back
+
+    properties
+    {
+        baseColor (1, 1, 1, 1)
+        emissive (1, 1, 1, 1)
+        surface (1, 0, 0.5, 1)
+        uvTransform (1, 1, 0, 0)
+        uvAnim (0, 0, 0, 0)
+        sequence (0, 0, 0, 0)
+        custom0 (0, 0, 0, 0)
+        custom1 (0, 0.05, 0, 0)
+    }
+
+    textures
+    {
+        texture "Albedo"
+        {
+            slot Albedo
+            type Static
+            file "lowpoly_firefly-lowres-texture_textures/embedded_456776.jpg"
+            filter Anisotropic
+            wrap Repeat
+            generateMips true
+        }
+        texture "Surface"
+        {
+            slot Surface
+            type Static
+            file "lowpoly_firefly-lowres-texture_textures/embedded_461680.jpg"
+            filter Anisotropic
+            wrap Repeat
+            generateMips true
+        }
+        texture "Emissive"
+        {
+            slot Emissive
+            type Static
+            file "lowpoly_firefly-lowres-texture_textures/embedded_462816.jpg"
+            filter Anisotropic
+            wrap Repeat
+            generateMips true
+        }
+    }
+}
+
+material "M_Firefly"
+{
+    flags [Skinned, Lit, MetallicRoughnessMap]
+    blendMode Opaque
+    cullMode Back
+
+    properties
+    {
+        baseColor (1, 1, 1, 1)
+        emissive (1, 1, 1, 6.9)
+        surface (1, 0, 0.5, 1)
+        uvTransform (1, 1, 0, 0)
+        uvAnim (0, 0, 0, 0)
+        sequence (0, 0, 0, 0)
+        custom0 (0, 0, 0, 0)
+        custom1 (0, 0.05, 0, 0)
+    }
+
+    textures
+    {
+        texture "Albedo"
+        {
+            slot Albedo
+            type Static
+            file "lowpoly_firefly-lowres-texture_textures/embedded_456776.jpg"
+            filter Anisotropic
+            wrap Repeat
+            generateMips true
+        }
+        texture "Surface"
+        {
+            slot Surface
+            type Static
+            file "lowpoly_firefly-lowres-texture_textures/embedded_461680.jpg"
+            filter Anisotropic
+            wrap Repeat
+            generateMips true
+        }
+        texture "Emissive"
+        {
+            slot Emissive
+            type Static
+            file "lowpoly_firefly-lowres-texture_textures/embedded_462816.jpg"
+            filter Anisotropic
+            wrap Repeat
+            generateMips true
+        }
+    }
+}
+

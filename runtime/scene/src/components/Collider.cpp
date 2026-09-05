@@ -7,6 +7,7 @@
 #include "GameObject.h"
 #include "MeshRenderer.h"
 #include "Octree.h"
+#include "Scene.h"
 #include "collision/CollisionShape.h"
 
 namespace Radion

@@ -9,11 +9,16 @@ add_library(radion_scene
     src/components/Billboard.cpp
     src/components/ReflectionProbe.cpp
     src/components/BoneAttachment.cpp
+    src/components/BoxCollider.cpp
     src/components/Camera.cpp
     src/components/CameraControllers.cpp
+    src/components/CapsuleCollider.cpp
     src/components/CharacterController.cpp
     src/components/Collider.cpp
     src/components/Component.cpp
+    src/components/MeshCollider.cpp
+    src/components/PlaneCollider.cpp
+    src/components/SphereCollider.cpp
     src/components/MeshRenderer.cpp
     src/components/Forest.cpp
     src/components/Grass.cpp
@@ -35,6 +40,11 @@ add_library(radion_scene
     src/components/UiControls.cpp
     src/components/NavMeshSurface.cpp
     src/components/ObstacleComponent.cpp
+    src/components/FractureComponent.cpp
+    src/components/RagdollComponent.cpp
+    src/components/SoftBodyComponent.cpp
+    src/components/MorphRenderer.cpp
+    src/components/TagAttachment.cpp
     src/components/Waypoints.cpp
     src/components/VoxelWorldComponent.cpp
     src/components/Landscape.cpp

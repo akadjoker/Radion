@@ -1,0 +1,199 @@
+import math
+
+# States: 0 = Collecting, 1 = Fighting, 2 = Retreating, 3 = Dead
+STATE_COLLECTING = 0
+STATE_FIGHTING = 1
+STATE_RETREATING = 2
+STATE_DEAD = 3
+
+class Player:
+    sight_range = 12.0
+    fire_range = 10.0
+    fire_cooldown = 0.35
+    retreat_range = 2.5
+    pickup_radius = 1.0
+    max_pickups = 32
+    max_zombies = 32
+    zombie_name_prefix = "zombie_"
+    dead_zombie_name_prefix = "dead_"
+    muzzle_child_name = "muzzle"
+    damage_per_shot = 25.0
+    health = 100.0
+    _state = STATE_COLLECTING
+    _fire_timer = 0.0
+    _current_pickup = None
+    _goal_is_pickup = False
+
+    def on_start(self):
+        self.agent = self.node.get_component(Agent)
+        self.animator = self.node.get_component(Animator)
+        self.muzzle = self.node.find_child(self.muzzle_child_name, True)
+        self._zombies = []
+        self._pick_next_pickup()
+
+    def _find_pickup(self, index):
+        return self.scene.find("pickup_" + str(index))
+
+    def _pick_next_pickup(self):
+        alive = []
+        i = 0
+        while i < self.max_pickups:
+            pickup = self._find_pickup(i)
+            if pickup == None:
+                break
+            if pickup.get_active() and not pickup.is_disposed():
+                alive.append(pickup)
+            i = i + 1
+
+        if alive.len() == 0:
+            self._current_pickup = None
+            self._goal_is_pickup = False
+            return
+
+        choice = int(math.random(0, alive.len()))
+        if choice >= alive.len():
+            choice = alive.len() - 1
+        self._current_pickup = alive[choice]
+        self._set_pickup_goal()
+
+    def _set_pickup_goal(self):
+        # The one place a goal is issued for a pickup - _goal_is_pickup is
+        # only ever set True here, so any non-pickup goal (fight/retreat)
+        # just has to set it False, never guess whether it also needs to
+        # clear something else.
+        if self._current_pickup == None:
+            return
+        self._goal_is_pickup = True
+        if self.agent != None:
+            self.agent.set_goal(self._current_pickup.get_global_position())
+
+    def _ensure_zombies_cached(self):
+        # Scene.find() is a linear scan (Scene.h) - resolved once per index
+        # and kept, since a zombie never changes which slot it occupies once
+        # game.zen has spawned it. Liveness is still re-checked every frame.
+        if self._zombies.len() > 0:
+            return
+        i = 0
+        while i < self.max_zombies:
+            zombie = self.scene.find(self.zombie_name_prefix + str(i))
+            if zombie == None:
+                break
+            self._zombies.append(zombie)
+            i = i + 1
+
+    def _nearest_living_zombie(self):
+        self._ensure_zombies_cached()
+        my_pos = self.node.get_global_position()
+        nearest = None
+        nearest_distance = 0.0
+        i = 0
+        while i < self._zombies.len():
+            zombie = self._zombies[i]
+            # A dead zombie stays active (Ragdoll.onUpdate() must keep
+            # running on it every frame - GameObject::isActiveInHierarchy()
+            # gates component update in Scene::update(), Scene.cpp:533 - so
+            # zombie.zen marks death by renaming instead; see zombie.zen's
+            # _die()).
+            if zombie.is_disposed() or zombie.get_name().starts_with(self.dead_zombie_name_prefix):
+                i = i + 1
+                continue
+            delta = zombie.get_global_position() - my_pos
+            distance = delta.length()
+            if distance <= self.sight_range:
+                if nearest == None or distance < nearest_distance:
+                    nearest = zombie
+                    nearest_distance = distance
+            i = i + 1
+        return nearest, nearest_distance
+
+    def _face(self, target_position):
+        self.node.look_at(target_position, Vec3(0.0, 1.0, 0.0))
+
+    def _normalized(self, v):
+        # Vec3 has no normal()/normalize() binding (SceneScriptBindings.cpp
+        # only registers __init__/length/__add__/__sub__/__mul__) - built by
+        # hand from what is bound.
+        length = v.length()
+        if length <= 0.0001:
+            return Vec3(0.0, 0.0, 0.0)
+        return v * (1.0 / length)
+
+    def _fire_at(self, target):
+        if self.muzzle == None or target == None:
+            return
+        origin = self.muzzle.get_global_position()
+        target_point = target.get_global_position()
+        direction = self._normalized(target_point - origin)
+        hit = self.scene.raycast(origin, direction, self.fire_range, self.node)
+        if hit != None and hit.game_object != None:
+            hit.game_object.send_event("damage", self.damage_per_shot)
+
+    def _die(self):
+        self._state = STATE_DEAD
+        if self.animator != None:
+            self.animator.play("stand_dead_2", PLAY_ONCE, 0.2)
+        if self.agent != None:
+            self.agent.set_active(False)
+        self.node.set_name(self.dead_zombie_name_prefix + self.node.get_name())
+
+    def on_event(self, event, value):
+        if event == "damage" and self._state != STATE_DEAD:
+            self.health = self.health - value
+            if self.health <= 0.0:
+                self._die()
+
+    def on_update(self, dt):
+        if self._state == STATE_DEAD:
+            return
+
+        nearest, distance = self._nearest_living_zombie()
+
+        if nearest != None:
+            if distance <= self.retreat_range:
+                self._state = STATE_RETREATING
+                self._goal_is_pickup = False
+                away = self._normalized(self.node.get_global_position() - nearest.get_global_position())
+                retreat_point = self.node.get_global_position() + away * self.retreat_range
+                if self.agent != None:
+                    self.agent.set_goal(retreat_point)
+            else:
+                # FIGHTING: goal is the player's own position, so the Agent
+                # is not steering this frame - only then is look_at() safe.
+                # Agent::pullAgentPose() (Agent.cpp:649-660) writes the
+                # owner's rotation from the steering every frame it IS
+                # moving, and would fight a look_at() called at the same
+                # time (Agent::ownerMoved(), Agent.cpp:637-647).
+                self._state = STATE_FIGHTING
+                self._goal_is_pickup = False
+                self._face(nearest.get_global_position())
+                if self.agent != None:
+                    self.agent.set_goal(self.node.get_global_position())
+
+            self._fire_timer = self._fire_timer + dt
+            if distance <= self.fire_range and self._fire_timer >= self.fire_cooldown:
+                self._fire_timer = 0.0
+                self._fire_at(nearest)
+
+            if self.animator != None:
+                self.animator.play("stand_idle_aim", PLAY_LOOP, 0.15)
+            return
+
+        self._state = STATE_COLLECTING
+
+        if self._current_pickup == None or self._current_pickup.is_disposed() or not self._current_pickup.get_active():
+            self._pick_next_pickup()
+        elif not self._goal_is_pickup:
+            # Came from FIGHTING/RETREATING - the goal the Agent is
+            # chasing is stale (the player's own old position), never the
+            # pickup. Reissue it before anything can be judged "reached".
+            self._set_pickup_goal()
+        else:
+            pickup_delta = (self._current_pickup.get_global_position() -
+                            self.node.get_global_position())
+            reached = pickup_delta.length() <= self.pickup_radius
+            if reached:
+                self._current_pickup.set_active(False)
+                self._pick_next_pickup()
+
+        if self.animator != None:
+            self.animator.play("stand_run_forward_aim", PLAY_LOOP, 0.15)

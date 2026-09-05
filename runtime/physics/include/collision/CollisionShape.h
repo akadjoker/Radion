@@ -26,6 +26,7 @@ enum class ShapeType : u8
     Triangle,
     Trimesh,
     ConvexHull,
+    Compound,
     Count
 };
 
@@ -56,6 +57,14 @@ public:
     // Emitted through DebugDraw3D, which is already a batch - a hundred
     // colliders cost one draw call, not a hundred.
     virtual void debugDraw(const glm::mat4& transform, Color color) const = 0;
+
+    // False for Trimesh and Plane, and for a Compound carrying either as a
+    // child at any depth - a concave shape has no single inertia tensor and
+    // a body integrating forces against one is undefined. Scene::addBody()
+    // and RigidBody::rebuildColliderShape() both call this on the same
+    // top-level shape so a dynamic body sees the same answer regardless of
+    // whether the shape arrived as one collider or as a compound of several.
+    static bool isDynamicSafe(const CollisionShape* shape);
 };
 
 class SphereShape final : public CollisionShape
@@ -379,6 +388,51 @@ private:
     std::vector<glm::vec3> mVertices;
     std::vector<Edge> mEdges;
     std::vector<int> mFaces;
+};
+
+// Several shapes rigidly fixed to each other, each under its own local
+// transform. A body with four boxes bolted together is one CompoundShape,
+// not four bodies - the classic case is a car with wheel wells, or a wall
+// with a doorway cut into it.
+//
+// Non-owning, like RigidBody::setShape(): whoever adds a child destroys it.
+// A support() built from the children's own support() is only correct for a
+// convex hull of them - support() picking the single furthest point across
+// all children is wrong the moment two children do not overlap, which is
+// the ordinary case for a compound. That is why the narrowphase decomposes a
+// compound into its children instead of ever treating it as one convex
+// shape (see Narrowphase::collideAll()).
+class CompoundShape final : public CollisionShape
+{
+public:
+    struct Child
+    {
+        CollisionShape* shape = nullptr;
+        glm::mat4 localTransform{1.0f};
+    };
+
+    ShapeType type() const override
+    {
+        return ShapeType::Compound;
+    }
+    glm::mat3 inertia(f32 mass) const override;
+    AABB bounds(const glm::mat4& transform) const override;
+    glm::vec3 support(const glm::mat4& transform, const glm::vec3& direction) const override;
+    void debugDraw(const glm::mat4& transform, Color color) const override;
+
+    void addChild(CollisionShape* shape, const glm::mat4& localTransform);
+    void clear();
+    u32 childCount() const
+    {
+        return static_cast<u32>(mChildren.size());
+    }
+    const Child& childAt(u32 index) const
+    {
+        return mChildren[index];
+    }
+
+private:
+    std::vector<Child> mChildren;
 };
 
 // Closest point on the segment [a,b] to `point`.

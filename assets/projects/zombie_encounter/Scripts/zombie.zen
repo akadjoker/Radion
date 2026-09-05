@@ -1,0 +1,239 @@
+import math
+
+# States
+STATE_LYING = 0
+STATE_WANDERING = 1
+STATE_STANDING_UP = 2
+STATE_CHASING = 3
+STATE_ATTACKING = 4
+STATE_DEAD = 5
+
+class Zombie:
+    sight_range = 10.0
+    attack_range = 1.4
+    attack_cooldown = 1.2
+    attack_damage = 10.0
+    walk_speed = 1.2
+    run_speed = 3.2
+    health = 100.0
+    lying_chance = 0.5
+    run_chance = 0.3
+    wander_radius = 6.0
+    wander_interval = 3.0
+    repath_distance = 1.0
+    standup_duration = 2.5
+    player_name = "Player"
+    dead_name_prefix = "dead_"
+    idle_clip = "zombie idle"
+    _state = STATE_LYING
+    _attack_timer = 0.0
+    _wander_timer = 0.0
+    _standup_timer = 0.0
+    _last_goal_target = None
+    _attack_alternate = False
+    _dead = False
+
+    def on_start(self):
+        self.agent = self.node.get_component(Agent)
+        self.animator = self.node.get_component(Animator)
+        self.ragdoll = self.node.get_component(Ragdoll)
+        self.origin = self.node.get_global_position()
+        self.player = None
+
+        self.runner = math.random() < self.run_chance
+        if self.agent != None:
+            if self.runner:
+                self.agent.set_desired_speed(self.run_speed)
+            else:
+                self.agent.set_desired_speed(self.walk_speed)
+
+        if math.random() < self.lying_chance:
+            self._state = STATE_LYING
+            if self.animator != None:
+                self.animator.play("zombie_standup", PLAY_ONCE, 0.0)
+                layer = self.animator.get_layer(0)
+                layer.set_paused(True)
+                layer.seek(0.0)
+        else:
+            self._state = STATE_WANDERING
+            self._pick_wander_goal()
+
+    def _find_player(self):
+        # A dead player (zombie prefix rename, same convention as a dead
+        # zombie - see player.zen's _die()) is treated as no player at all:
+        # nothing left to chase.
+        if self.player == None or self.player.is_disposed():
+            self.player = self.scene.find(self.player_name)
+        if self.player != None and self.player.get_name().starts_with(self.dead_name_prefix):
+            return None
+        return self.player
+
+    def _normalized(self, v):
+        # Vec3 has no normal()/normalize() binding (SceneScriptBindings.cpp
+        # only registers __init__/length/__add__/__sub__/__mul__) - built by
+        # hand from what is bound.
+        length = v.length()
+        if length <= 0.0001:
+            return Vec3(0.0, 0.0, 0.0)
+        return v * (1.0 / length)
+
+    def _has_line_of_sight(self, player):
+        # GameObject handles compare by reference, not by the id they wrap
+        # (Zen has no __eq__ for them - see values_deep_equal's default case
+        # in vendor/zenpy), so identity is checked through the "id" field
+        # instead, which the GameObject class does declare. A ray that hits
+        # a corpse also reads as blocked here: a dead zombie's ragdoll
+        # bodies are loose RigidBody parts with no owner GameObject
+        # (Ragdoll::activate(), physics/character/Ragdoll.h), so
+        # hit.game_object is None for them exactly like a wall.
+        origin = self.node.get_global_position()
+        target = player.get_global_position()
+        delta = target - origin
+        distance = delta.length()
+        direction = self._normalized(delta)
+        hit = self.scene.raycast(origin, direction, distance, self.node)
+        if hit == None:
+            return True
+        if hit.game_object == None:
+            return False
+        return hit.game_object.id == player.id
+
+    def _pick_wander_goal(self):
+        angle = math.random(0.0, 6.2831853)
+        radius = math.random(0.0, self.wander_radius)
+        offset = Vec3(math.cos(angle) * radius, 0.0, math.sin(angle) * radius)
+        goal = self.origin + offset
+        self._last_goal_target = None
+        if self.agent != None:
+            self.agent.set_goal(goal)
+
+    def _chase(self, player):
+        target = player.get_global_position()
+        if self._last_goal_target == None or (target - self._last_goal_target).length() >= self.repath_distance:
+            self._last_goal_target = target
+            if self.agent != None:
+                self.agent.set_goal(target)
+
+    def _face(self, target_position):
+        self.node.look_at(target_position, Vec3(0.0, 1.0, 0.0))
+
+    def _die(self):
+        self._state = STATE_DEAD
+        self._dead = True
+        if self.ragdoll != None:
+            self.ragdoll.activate()
+        if self.agent != None:
+            # set_active(False), not just parking the goal: Agent::simulating()
+            # (Agent.cpp:604-608) is what Scene::update() checks before
+            # calling update()/pullAgentPose() on it, so only this actually
+            # stops the Agent from re-syncing the owner's transform every
+            # frame while the Ragdoll is driving it instead.
+            self.agent.set_active(False)
+        self.node.set_name(self.dead_name_prefix + self.node.get_name())
+
+    def on_event(self, event, value):
+        if event == "damage" and self._state != STATE_DEAD:
+            self.health = self.health - value
+            if self.health <= 0.0:
+                self._die()
+
+    def on_update(self, dt):
+        if self._state == STATE_DEAD:
+            return
+
+        if self._state == STATE_LYING:
+            player = self._find_player()
+            if player != None:
+                distance = (player.get_global_position() - self.node.get_global_position()).length()
+                if distance <= self.sight_range and self._has_line_of_sight(player):
+                    self._state = STATE_STANDING_UP
+                    self._standup_timer = 0.0
+                    if self.animator != None:
+                        layer = self.animator.get_layer(0)
+                        layer.set_paused(False)
+                        layer.play("zombie_standup", PLAY_ONCE, 0.0)
+            return
+
+        if self._state == STATE_STANDING_UP:
+            self._standup_timer = self._standup_timer + dt
+            finished = False
+            if self.animator != None:
+                layer = self.animator.get_layer(0)
+                finished = layer.is_finished()
+            if finished or self._standup_timer >= self.standup_duration:
+                self._state = STATE_CHASING
+            return
+
+        if self._state == STATE_WANDERING:
+            player = self._find_player()
+            if player != None:
+                distance = (player.get_global_position() - self.node.get_global_position()).length()
+                if distance <= self.sight_range:
+                    self._state = STATE_CHASING
+                    return
+
+            self._wander_timer = self._wander_timer + dt
+            if self.agent != None and (self.agent.goal_reached() or self._wander_timer >= self.wander_interval):
+                self._wander_timer = 0.0
+                self._pick_wander_goal()
+
+            if self.animator != None:
+                self.animator.play("zombie_walk", PLAY_LOOP, 0.2)
+            return
+
+        if self._state == STATE_CHASING:
+            player = self._find_player()
+            if player == None:
+                self._state = STATE_WANDERING
+                self._pick_wander_goal()
+                return
+
+            distance = (player.get_global_position() - self.node.get_global_position()).length()
+            if distance <= self.attack_range:
+                self._state = STATE_ATTACKING
+                self._attack_timer = self.attack_cooldown
+                if self.animator != None:
+                    self.animator.play(self.idle_clip, PLAY_LOOP, 0.2)
+                return
+
+            # No _face() here: the Agent orients the owner along its own
+            # steering velocity while it is being asked to move
+            # (Agent::pullAgentPose(), Agent.cpp:649-660, driven by
+            # Agent::ownerMoved(), 637-647) - a look_at() on the same frame
+            # would fight it every update. Facing is only for ATTACKING,
+            # where the goal is not moving the zombie any more.
+            self._chase(player)
+
+            if self.animator != None:
+                if self.runner:
+                    self.animator.play("zombie_run", PLAY_LOOP, 0.2)
+                else:
+                    self.animator.play("zombie_walk", PLAY_LOOP, 0.2)
+            return
+
+        if self._state == STATE_ATTACKING:
+            player = self._find_player()
+            if player == None:
+                self._state = STATE_WANDERING
+                self._pick_wander_goal()
+                return
+
+            distance = (player.get_global_position() - self.node.get_global_position()).length()
+            if distance > self.attack_range:
+                self._state = STATE_CHASING
+                return
+
+            self._face(player.get_global_position())
+            self._attack_timer = self._attack_timer + dt
+            if self._attack_timer >= self.attack_cooldown:
+                self._attack_timer = 0.0
+                self._attack_alternate = not self._attack_alternate
+                if self.animator != None:
+                    layer = self.animator.get_layer(0)
+                    if self._attack_alternate:
+                        layer.play_one_shot("zombie biting", self.idle_clip, 0.1)
+                    else:
+                        layer.play_one_shot("zombie_attack", self.idle_clip, 0.1)
+                # distance <= attack_range already holds here (checked above)
+                player.send_event("damage", self.attack_damage)
+            return

@@ -25,7 +25,8 @@ enum class JointKind : u8
     Universal,
     Point,
     Wheel,
-    Mouse
+    Mouse,
+    ConeTwist
 };
 
 class Joint : public Radion::Component

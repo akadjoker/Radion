@@ -5,9 +5,7 @@
 #include "B3DImporter.h"
 #include "C3DSImporter.h"
 #include "FileSystem.h"
-#if RADION_ENABLE_FBX_LOADER
 #include "FbxImporter.h"
-#endif
 #include "GltfImporter.h"
 #include "MS3DImporter.h"
 #include "MaterialManager.h"
@@ -68,9 +66,7 @@ AssetManager::AssetManager()
     mMeshLoader.addImporter(new C3DSImporter());
     mMeshLoader.addImporter(new MS3DImporter());
     mMeshLoader.addImporter(new GltfImporter());
-#if RADION_ENABLE_FBX_LOADER
     mMeshLoader.addImporter(new FbxImporter());
-#endif
 }
 
 bool AssetManager::importMesh(const std::string& filename, MeshData& out)
@@ -98,10 +94,8 @@ bool AssetManager::importSkeleton(const std::string& file, Skeleton& skeleton)
     if (extension == "rskel")
         return RadionSkeletonIO::loadSkeleton(file, skeleton);
     FileSystem& files = FileSystem::getSingleton();
-#if RADION_ENABLE_FBX_LOADER
     if (extension == "fbx")
         return loadFbxSkeleton(file, files, skeleton);
-#endif
     if (extension == "b3d")
         return loadB3DSkeleton(file, files, skeleton);
     if (extension == "ms3d")
@@ -119,10 +113,8 @@ bool AssetManager::importAnimation(const std::string& file, const Skeleton& skel
     if (extension == "ranim")
         return RadionSkeletonIO::loadAnimation(file, skeleton, clip);
     FileSystem& files = FileSystem::getSingleton();
-#if RADION_ENABLE_FBX_LOADER
     if (extension == "fbx")
         return loadFbxAnimation(file, files, skeleton, clip, keepRootMotion);
-#endif
     if (extension == "b3d")
         return loadB3DAnimation(file, files, skeleton, clip);
     if (extension == "ms3d")

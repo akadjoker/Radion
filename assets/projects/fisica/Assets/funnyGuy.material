@@ -1,0 +1,147 @@
+material "Boy01_Hair_MAT"
+{
+    flags [CastShadow, ReceiveShadow, TwoSided, Skinned, Lit]
+
+    properties
+    {
+        emissive (0, 0, 0, 1)
+        surface (0.552786, 0, 0.5, 1)
+    }
+
+    textures
+    {
+        texture "Albedo"
+        {
+            slot Albedo
+            type Static
+            file "funnyGuy_textures/embedded_30968.png"
+        }
+    }
+}
+
+material "Boy01_Hands_MAT"
+{
+    flags [CastShadow, ReceiveShadow, TwoSided, Skinned, Lit]
+
+    properties
+    {
+        emissive (0, 0, 0, 1)
+        surface (0.552786, 0, 0.5, 1)
+    }
+
+    textures
+    {
+        texture "Albedo"
+        {
+            slot Albedo
+            type Static
+            file "funnyGuy_textures/embedded_620012.png"
+        }
+    }
+}
+
+material "Boy01_Head_MAT"
+{
+    flags [CastShadow, ReceiveShadow, TwoSided, Skinned, Lit]
+
+    properties
+    {
+        emissive (0, 0, 0, 1)
+        surface (0.552786, 0, 0.5, 1)
+    }
+
+    textures
+    {
+        texture "Albedo"
+        {
+            slot Albedo
+            type Static
+            file "funnyGuy_textures/embedded_941128.png"
+        }
+    }
+}
+
+material "Boy01_LowerBody_MAT"
+{
+    flags [CastShadow, ReceiveShadow, TwoSided, Skinned, Lit]
+
+    properties
+    {
+        emissive (0, 0, 0, 1)
+        surface (0.552786, 0, 0.5, 1)
+    }
+
+    textures
+    {
+        texture "Albedo"
+        {
+            slot Albedo
+            type Static
+            file "funnyGuy_textures/embedded_1345944.png"
+        }
+    }
+}
+
+material "Boy01_Scarf_MAT"
+{
+    flags [CastShadow, ReceiveShadow, TwoSided, Skinned, Lit]
+
+    properties
+    {
+        emissive (0, 0, 0, 1)
+        surface (0.552786, 0, 0.5, 1)
+    }
+
+    textures
+    {
+        texture "Albedo"
+        {
+            slot Albedo
+            type Static
+            file "funnyGuy_textures/embedded_2074476.png"
+        }
+    }
+}
+
+material "Boy01_Shoes_MAT"
+{
+    flags [CastShadow, ReceiveShadow, TwoSided, Skinned, Lit]
+
+    properties
+    {
+        emissive (0, 0, 0, 1)
+        surface (0.552786, 0, 0.5, 1)
+    }
+
+    textures
+    {
+        texture "Albedo"
+        {
+            slot Albedo
+            type Static
+            file "funnyGuy_textures/embedded_2859364.png"
+        }
+    }
+}
+
+material "Boy01_UpperBody_MAT"
+{
+    flags [CastShadow, ReceiveShadow, TwoSided, Skinned, Lit]
+
+    properties
+    {
+        emissive (0, 0, 0, 1)
+        surface (0.552786, 0, 0.5, 1)
+    }
+
+    textures
+    {
+        texture "Albedo"
+        {
+            slot Albedo
+            type Static
+            file "funnyGuy_textures/embedded_3653456.png"
+        }
+    }
+}
+

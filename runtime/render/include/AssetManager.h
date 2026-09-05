@@ -342,7 +342,8 @@ public:
                     const std::string& skeletonFile = std::string()) const;
 
     bool saveMesh(const MeshData& mesh, const std::string& filename,
-                  const std::string& skeletonFile = std::string()) const;
+                  const std::string& skeletonFile = std::string(),
+                  const std::string& morphFile = std::string()) const;
 
     Mesh* getMesh(MeshHandle handle);
     const Mesh* getMesh(MeshHandle handle) const;
@@ -985,6 +986,12 @@ private:
 // Shorthand for AssetManager::getSingleton(), which is otherwise most of the
 // line at every call site.
 AssetManager& Assets();
+
+// The .rvan file an .rmesh's MorphLink chunk points at, read without decoding
+// the rest of the mesh. Empty and true when the mesh carries no link at all -
+// no vertex animation is not a failure; false only when the file cannot be
+// read.
+bool readRadionMeshMorphLink(const std::string& filename, std::string& outMorphFile);
 
 } // namespace Radion
 

@@ -2,17 +2,34 @@
 
 #include "SceneScriptBindings.h"
 
+#include "Agent.h"
 #include "Animation.h"
 #include "AssetManager.h"
+#include "AudioPlayer.h"
+#include "Beam.h"
+#include "Billboard.h"
+#include "BoxCollider.h"
 #include "Camera.h"
+#include "CapsuleCollider.h"
 #include "CharacterController.h"
 #include "Component.h"
+#include "FractureComponent.h"
 #include "GameObject.h"
 #include "GPU.h"
 #include "Light.h"
+#include "MeshCollider.h"
 #include "MeshRenderer.h"
+#include "MorphRenderer.h"
+#include "ParticleEffect.h"
+#include "PlaneCollider.h"
+#include "Prefab.h"
+#include "RagdollComponent.h"
 #include "Scene.h"
+#include "SceneSerializer.h"
 #include "ScriptCache.h"
+#include "SoftBodyComponent.h"
+#include "SphereCollider.h"
+#include "ZenBehaviour.h"
 
 #include "zen/memory.h"
 #include "zen/module.h"
@@ -31,12 +48,18 @@ static zen::ObjClass* findClass(zen::VM* vm, const char* name)
     return zen::is_class(value) ? zen::as_class(value) : nullptr;
 }
 
+// Set once, when sceneScriptBindingsInit() defines "Vec3" - VM::get_global()
+// is a linear scan over every global (vm.cpp), and makeVec3() is called from
+// every get_position()/get_velocity()/... across every scripted object,
+// every frame; findClass(vm, "Vec3") on each of those calls would rescan the
+// whole global table each time for a class that never moves once defined.
+static zen::ObjClass* gVec3Class = nullptr;
+
 static zen::Value makeVec3(zen::VM* vm, const glm::vec3& v)
 {
-    zen::ObjClass* klass = findClass(vm, "Vec3");
-    if (!klass)
+    if (!gVec3Class)
         return zen::val_nil();
-    const zen::Value instance = vm->make_instance(klass);
+    const zen::Value instance = vm->make_instance(gVec3Class);
     zen::ObjInstance* inst = zen::as_instance(instance);
     inst->fields[0] = zen::val_float(v.x);
     inst->fields[1] = zen::val_float(v.y);
@@ -63,15 +86,17 @@ static glm::vec3 readVec3(zen::Value instance)
                      static_cast<f32>(zen::to_number(inst->fields[2])));
 }
 
+// Cached the same way gVec3Class is - set once when "MoveResult" is defined.
+static zen::ObjClass* gMoveResultClass = nullptr;
+
 // CharacterController::move() returns its four fields by value rather than
 // through the component's own getters (those only change in onUpdate()), so
 // the whole result has to cross into script as one instance.
 static zen::Value makeMoveResult(zen::VM* vm, const CharacterController::MoveResult& result)
 {
-    zen::ObjClass* klass = findClass(vm, "MoveResult");
-    if (!klass)
+    if (!gMoveResultClass)
         return zen::val_nil();
-    const zen::Value instance = vm->make_instance(klass);
+    const zen::Value instance = vm->make_instance(gMoveResultClass);
     zen::ObjInstance* inst = zen::as_instance(instance);
     inst->fields[0] = zen::val_bool(result.collided);
     inst->fields[1] = zen::val_bool(result.grounded);
@@ -209,6 +234,76 @@ static Physics::RigidBody* selfRigidBody(zen::Value* args)
     return zen::zen_instance_data<Physics::RigidBody>(args[-1]);
 }
 
+static BoxCollider* selfBoxCollider(zen::Value* args)
+{
+    return zen::zen_instance_data<BoxCollider>(args[-1]);
+}
+
+static SphereCollider* selfSphereCollider(zen::Value* args)
+{
+    return zen::zen_instance_data<SphereCollider>(args[-1]);
+}
+
+static CapsuleCollider* selfCapsuleCollider(zen::Value* args)
+{
+    return zen::zen_instance_data<CapsuleCollider>(args[-1]);
+}
+
+static PlaneCollider* selfPlaneCollider(zen::Value* args)
+{
+    return zen::zen_instance_data<PlaneCollider>(args[-1]);
+}
+
+static MeshCollider* selfMeshCollider(zen::Value* args)
+{
+    return zen::zen_instance_data<MeshCollider>(args[-1]);
+}
+
+static Agent* selfAgent(zen::Value* args)
+{
+    return zen::zen_instance_data<Agent>(args[-1]);
+}
+
+static AudioPlayer* selfAudioPlayer(zen::Value* args)
+{
+    return zen::zen_instance_data<AudioPlayer>(args[-1]);
+}
+
+static ParticleEffect* selfParticleEffect(zen::Value* args)
+{
+    return zen::zen_instance_data<ParticleEffect>(args[-1]);
+}
+
+static Beam* selfBeam(zen::Value* args)
+{
+    return zen::zen_instance_data<Beam>(args[-1]);
+}
+
+static Billboard* selfBillboard(zen::Value* args)
+{
+    return zen::zen_instance_data<Billboard>(args[-1]);
+}
+
+static Ragdoll* selfRagdoll(zen::Value* args)
+{
+    return zen::zen_instance_data<Ragdoll>(args[-1]);
+}
+
+static SoftBody* selfSoftBody(zen::Value* args)
+{
+    return zen::zen_instance_data<SoftBody>(args[-1]);
+}
+
+static MorphRenderer* selfMorphRenderer(zen::Value* args)
+{
+    return zen::zen_instance_data<MorphRenderer>(args[-1]);
+}
+
+static Fracture* selfFracture(zen::Value* args)
+{
+    return zen::zen_instance_data<Fracture>(args[-1]);
+}
+
 // What a script sees when it asks a joint what it is.
 static const char* jointKindScriptName(Physics::JointKind kind)
 {
@@ -223,6 +318,7 @@ static const char* jointKindScriptName(Physics::JointKind kind)
     case Physics::JointKind::Point: return "Point";
     case Physics::JointKind::Wheel: return "Wheel";
     case Physics::JointKind::Mouse: return "Mouse";
+    case Physics::JointKind::ConeTwist: return "ConeTwist";
     }
     return "";
 }
@@ -696,11 +792,39 @@ const ScriptComponentBinding kScriptComponents[] = {
      &scriptAddComponent<Animator>, &scriptRemoveComponent<Animator>},
     {"RigidBody", ComponentType::RigidBody, &scriptGetComponent<Physics::RigidBody>,
      &scriptAddComponent<Physics::RigidBody>, &scriptRemoveComponent<Physics::RigidBody>},
+    {"BoxCollider", ComponentType::BoxCollider, &scriptGetComponent<BoxCollider>,
+     &scriptAddComponent<BoxCollider>, &scriptRemoveComponent<BoxCollider>},
+    {"SphereCollider", ComponentType::SphereCollider, &scriptGetComponent<SphereCollider>,
+     &scriptAddComponent<SphereCollider>, &scriptRemoveComponent<SphereCollider>},
+    {"CapsuleCollider", ComponentType::CapsuleCollider, &scriptGetComponent<CapsuleCollider>,
+     &scriptAddComponent<CapsuleCollider>, &scriptRemoveComponent<CapsuleCollider>},
+    {"PlaneCollider", ComponentType::PlaneCollider, &scriptGetComponent<PlaneCollider>,
+     &scriptAddComponent<PlaneCollider>, &scriptRemoveComponent<PlaneCollider>},
+    {"MeshCollider", ComponentType::MeshCollider, &scriptGetComponent<MeshCollider>,
+     &scriptAddComponent<MeshCollider>, &scriptRemoveComponent<MeshCollider>},
     // Get-only: a joint needs an axis and a connected body to mean anything,
     // and the concrete kind decides which. A script drives one that the
     // editor or the scene file set up.
     {"Joint", ComponentType::Joint, &scriptGetComponent<Physics::Joint>, nullptr,
      &scriptRemoveComponent<Physics::Joint>},
+    {"Agent", ComponentType::Agent, &scriptGetComponent<Agent>, &scriptAddComponent<Agent>,
+     &scriptRemoveComponent<Agent>},
+    {"AudioPlayer", ComponentType::AudioPlayer, &scriptGetComponent<AudioPlayer>,
+     &scriptAddComponent<AudioPlayer>, &scriptRemoveComponent<AudioPlayer>},
+    {"ParticleEffect", ComponentType::ParticleEffect, &scriptGetComponent<ParticleEffect>,
+     &scriptAddComponent<ParticleEffect>, &scriptRemoveComponent<ParticleEffect>},
+    {"Beam", ComponentType::Beam, &scriptGetComponent<Beam>, &scriptAddComponent<Beam>,
+     &scriptRemoveComponent<Beam>},
+    {"Billboard", ComponentType::Billboard, &scriptGetComponent<Billboard>,
+     &scriptAddComponent<Billboard>, &scriptRemoveComponent<Billboard>},
+    {"Ragdoll", ComponentType::Ragdoll, &scriptGetComponent<Ragdoll>,
+     &scriptAddComponent<Ragdoll>, &scriptRemoveComponent<Ragdoll>},
+    {"SoftBody", ComponentType::SoftBody, &scriptGetComponent<SoftBody>,
+     &scriptAddComponent<SoftBody>, &scriptRemoveComponent<SoftBody>},
+    {"Fracture", ComponentType::Fracture, &scriptGetComponent<Fracture>,
+     &scriptAddComponent<Fracture>, &scriptRemoveComponent<Fracture>},
+    {"MorphRenderer", ComponentType::MorphRenderer, &scriptGetComponent<MorphRenderer>,
+     &scriptAddComponent<MorphRenderer>, &scriptRemoveComponent<MorphRenderer>},
 };
 
 const ScriptComponentBinding* findScriptComponent(const char* name)
@@ -804,6 +928,55 @@ static int goHasComponent(zen::VM* vm, zen::Value* args, int nargs)
     return 1;
 }
 
+static int goHasScript(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    GameObject* object = selfGameObject(args);
+    args[0] = zen::val_bool(object && object->getComponent<ZenBehaviour>() != nullptr);
+    return 1;
+}
+
+// A functor rather than a lambda, so forEachComponent()'s callback stays a
+// named, explicit-parameter callable instead of a closure - the project's
+// "no lambdas in hot code" rule, even though a script event is rare enough
+// not to be hot itself.
+struct SendEventVisitor
+{
+    const std::string& event;
+    f64 value;
+    int handled = 0;
+
+    void operator()(ZenBehaviour& behaviour)
+    {
+        if (behaviour.callEvent(event, value))
+            ++handled;
+    }
+};
+
+// send_event(name, value) - value optional (0.0). Walks every ZenBehaviour on
+// this object (there can be more than one) and calls on_event(self, name,
+// value) on each; returns how many actually defined an on_event to answer
+// it. What lets a bullet's script tell a zombie's script "damage" without
+// either one knowing the other's class - the two scripts agree only on the
+// event name and the value's meaning.
+static int goSendEvent(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    GameObject* object = selfGameObject(args);
+    if (!object || nargs < 1 || !zen::is_string(args[0]))
+    {
+        args[0] = zen::val_int(0);
+        return 1;
+    }
+    const std::string event(zen::safe_string_chars(args[0]), (usize)zen::safe_string_len(args[0]));
+    const f64 value = nargs >= 2 ? zen::to_number(args[1]) : 0.0;
+    SendEventVisitor visitor{event, value};
+    object->forEachComponent<ZenBehaviour>(visitor);
+    args[0] = zen::val_int(visitor.handled);
+    return 1;
+}
+
 static int sceneFind(zen::VM* vm, zen::Value* args, int nargs)
 {
     Scene* scene = selfScene(args);
@@ -867,6 +1040,91 @@ static int sceneGetRoot(zen::VM* vm, zen::Value* args, int nargs)
     (void)nargs;
     Scene* scene = selfScene(args);
     args[0] = scene ? makeGameObjectValue(vm, scene, &scene->root()) : zen::val_nil();
+    return 1;
+}
+
+// Cached the same way gVec3Class is - set once when "RaycastHit" is defined.
+static zen::ObjClass* gRaycastHitClass = nullptr;
+
+// Ported the same way MoveResult is (see makeMoveResult): a value type the
+// C++ call hands back by copy, not a live handle - a WorldRayHit does not
+// keep existing anywhere a script could resolve back to later.
+static zen::Value makeRaycastHit(zen::VM* vm, Scene* scene, const Physics::WorldRayHit& hit)
+{
+    if (!gRaycastHitClass)
+        return zen::val_nil();
+    // gameObject is filled for both a rigid-body hit and a mesh Collider hit
+    // (Scene::raycast) - preferred over hit.body->owner() so a wall (no
+    // RigidBody at all) still resolves to the wall's GameObject instead of
+    // nil.
+    GameObject* object = hit.gameObject;
+    const zen::Value instance = vm->make_instance(gRaycastHitClass);
+    zen::ObjInstance* inst = zen::as_instance(instance);
+    inst->fields[0] = makeVec3(vm, hit.point);
+    inst->fields[1] = makeVec3(vm, hit.normal);
+    inst->fields[2] = zen::val_float(hit.distance);
+    inst->fields[3] = makeGameObjectValue(vm, scene, object);
+    return instance;
+}
+
+// raycast(origin, direction, max_distance, ignore) - nil on a miss. `ignore`
+// is optional, the same tail convention as Scene.create()'s parent argument:
+// a GameObject handle whose RigidBody is excluded from the query, what a
+// zombie's own line-of-sight ray needs so it does not hit its own capsule.
+static int sceneRaycast(zen::VM* vm, zen::Value* args, int nargs)
+{
+    Scene* scene = selfScene(args);
+    if (!scene || nargs < 3 || !isVec3Instance(args[0]) || !isVec3Instance(args[1]))
+    {
+        args[0] = zen::val_nil();
+        return 1;
+    }
+    Ray ray;
+    ray.origin = readVec3(args[0]);
+    ray.direction = readVec3(args[1]);
+    const f32 maxDistance = (f32)zen::to_number(args[2]);
+
+    Physics::QueryFilter filter;
+    GameObject* ignore = nargs >= 4 ? readGameObject(args[3]) : nullptr;
+    if (ignore)
+        filter.ignoredBody = ignore->getComponent<Physics::RigidBody>();
+
+    Physics::WorldRayHit hit;
+    if (!scene->raycast(ray, maxDistance, filter, hit))
+    {
+        args[0] = zen::val_nil();
+        return 1;
+    }
+    args[0] = makeRaycastHit(vm, scene, hit);
+    return 1;
+}
+
+// instantiate(path, parent) - parent is optional, same convention as
+// Scene.create(). The returned GameObject resolves correctly even though
+// Prefab::instantiate() only QUEUES the new subtree with the Scene (Prefab.h):
+// Scene::createGameObject() stamps every new object's id into
+// Scene::findGameObject()'s map immediately, before add() returns, so
+// resolveGameObjectById() finds it well before the next Scene::update() flush
+// walks the hierarchy.
+static int sceneInstantiate(zen::VM* vm, zen::Value* args, int nargs)
+{
+    Scene* scene = selfScene(args);
+    if (!scene || nargs < 1 || !zen::is_string(args[0]))
+    {
+        args[0] = zen::val_nil();
+        return 1;
+    }
+    const std::string path(zen::safe_string_chars(args[0]), (usize)zen::safe_string_len(args[0]));
+    GameObject* parent = nargs >= 2 ? readGameObject(args[1]) : nullptr;
+
+    Prefab prefab;
+    if (!prefab.load(path))
+    {
+        args[0] = zen::val_nil();
+        return 1;
+    }
+    SceneLoadResult result;
+    args[0] = makeGameObjectValue(vm, scene, prefab.instantiate(*scene, parent, result));
     return 1;
 }
 
@@ -1381,6 +1639,849 @@ static int animationLayerMaskFromBone(zen::VM* vm, zen::Value* args, int nargs)
     return 0;
 }
 
+// -------------------------------------------------------------------- Agent
+//
+// A script gives an agent its destination and reads whether it got there;
+// the behaviors that decide how to move are authored in the inspector, not
+// assembled from script (Agent::addBehavior<T>() stays C++-only).
+
+static int agentSetGoal(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Agent* agent = selfAgent(args))
+        if (nargs >= 1 && isVec3Instance(args[0]))
+            agent->setGoal(readVec3(args[0]));
+    return 0;
+}
+
+static int agentGetGoal(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)nargs;
+    Agent* agent = selfAgent(args);
+    args[0] = agent ? makeVec3(vm, agent->goal()) : zen::val_nil();
+    return 1;
+}
+
+static int agentGoalReached(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Agent* agent = selfAgent(args);
+    args[0] = zen::val_bool(agent && agent->goalReached());
+    return 1;
+}
+
+static int agentGetGoalRadius(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Agent* agent = selfAgent(args);
+    args[0] = zen::val_float(agent ? (f64)agent->goalRadius() : 0.0);
+    return 1;
+}
+
+static int agentSetGoalRadius(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Agent* agent = selfAgent(args))
+        if (nargs >= 1)
+            agent->setGoalRadius((f32)zen::to_number(args[0]));
+    return 0;
+}
+
+static int agentGetMaxSpeed(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Agent* agent = selfAgent(args);
+    args[0] = zen::val_float(agent ? (f64)agent->maxSpeed() : 0.0);
+    return 1;
+}
+
+static int agentSetMaxSpeed(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Agent* agent = selfAgent(args))
+        if (nargs >= 1)
+            agent->setMaxSpeed((f32)zen::to_number(args[0]));
+    return 0;
+}
+
+static int agentGetDesiredSpeed(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Agent* agent = selfAgent(args);
+    args[0] = zen::val_float(agent ? (f64)agent->desiredSpeed() : 0.0);
+    return 1;
+}
+
+static int agentSetDesiredSpeed(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Agent* agent = selfAgent(args))
+        if (nargs >= 1)
+            agent->setDesiredSpeed((f32)zen::to_number(args[0]));
+    return 0;
+}
+
+static int agentGetRadius(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Agent* agent = selfAgent(args);
+    args[0] = zen::val_float(agent ? (f64)agent->radius() : 0.0);
+    return 1;
+}
+
+static int agentSetRadius(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Agent* agent = selfAgent(args))
+        if (nargs >= 1)
+            agent->setRadius((f32)zen::to_number(args[0]));
+    return 0;
+}
+
+static int agentGetSenseRange(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Agent* agent = selfAgent(args);
+    args[0] = zen::val_float(agent ? (f64)agent->senseRange() : 0.0);
+    return 1;
+}
+
+static int agentSetSenseRange(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Agent* agent = selfAgent(args))
+        if (nargs >= 1)
+            agent->setSenseRange((f32)zen::to_number(args[0]));
+    return 0;
+}
+
+static int agentGetFriendMask(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Agent* agent = selfAgent(args);
+    args[0] = zen::val_int(agent ? (s64)agent->friendMask() : 0);
+    return 1;
+}
+
+static int agentSetFriendMask(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Agent* agent = selfAgent(args))
+        if (nargs >= 1)
+            agent->setFriendMask((AgentType)zen::to_integer(args[0]));
+    return 0;
+}
+
+static int agentGetEnemyMask(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Agent* agent = selfAgent(args);
+    args[0] = zen::val_int(agent ? (s64)agent->enemyMask() : 0);
+    return 1;
+}
+
+static int agentGetType(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Agent* agent = selfAgent(args);
+    args[0] = zen::val_int(agent ? (s64)agent->type() : 0);
+    return 1;
+}
+
+static int agentSetType(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Agent* agent = selfAgent(args))
+        if (nargs >= 1)
+            agent->setType((AgentType)zen::to_integer(args[0]));
+    return 0;
+}
+
+// ------------------------------------------------------------- AudioPlayer
+
+static int audioPlayerPlay(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    if (AudioPlayer* player = selfAudioPlayer(args))
+        player->play();
+    return 0;
+}
+
+static int audioPlayerStop(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    AudioPlayer* player = selfAudioPlayer(args);
+    args[0] = zen::val_bool(player && player->stop());
+    return 1;
+}
+
+static int audioPlayerPause(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    AudioPlayer* player = selfAudioPlayer(args);
+    args[0] = zen::val_bool(player && player->pause());
+    return 1;
+}
+
+static int audioPlayerResume(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    AudioPlayer* player = selfAudioPlayer(args);
+    args[0] = zen::val_bool(player && player->resume());
+    return 1;
+}
+
+static int audioPlayerIsPlaying(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    AudioPlayer* player = selfAudioPlayer(args);
+    args[0] = zen::val_bool(player && player->playing());
+    return 1;
+}
+
+static int audioPlayerGetVolume(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    AudioPlayer* player = selfAudioPlayer(args);
+    args[0] = zen::val_float(player ? (f64)player->volume() : 0.0);
+    return 1;
+}
+
+static int audioPlayerSetVolume(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (AudioPlayer* player = selfAudioPlayer(args))
+        if (nargs >= 1)
+            player->setVolume((f32)zen::to_number(args[0]));
+    return 0;
+}
+
+static int audioPlayerGetPitch(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    AudioPlayer* player = selfAudioPlayer(args);
+    args[0] = zen::val_float(player ? (f64)player->pitch() : 0.0);
+    return 1;
+}
+
+static int audioPlayerSetPitch(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (AudioPlayer* player = selfAudioPlayer(args))
+        if (nargs >= 1)
+            player->setPitch((f32)zen::to_number(args[0]));
+    return 0;
+}
+
+static int audioPlayerGetPan(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    AudioPlayer* player = selfAudioPlayer(args);
+    args[0] = zen::val_float(player ? (f64)player->pan() : 0.0);
+    return 1;
+}
+
+static int audioPlayerSetPan(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (AudioPlayer* player = selfAudioPlayer(args))
+        if (nargs >= 1)
+            player->setPan((f32)zen::to_number(args[0]));
+    return 0;
+}
+
+static int audioPlayerGetLoop(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    AudioPlayer* player = selfAudioPlayer(args);
+    args[0] = zen::val_bool(player && player->loop());
+    return 1;
+}
+
+static int audioPlayerSetLoop(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (AudioPlayer* player = selfAudioPlayer(args))
+        if (nargs >= 1)
+            player->setLoop(zen::is_truthy(args[0]));
+    return 0;
+}
+
+// ------------------------------------------------------------ ParticleEffect
+
+static int particleEffectPlay(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    if (ParticleEffect* effect = selfParticleEffect(args))
+        effect->play();
+    return 0;
+}
+
+static int particleEffectStop(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    if (ParticleEffect* effect = selfParticleEffect(args))
+        effect->stop();
+    return 0;
+}
+
+static int particleEffectIsPlaying(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    ParticleEffect* effect = selfParticleEffect(args);
+    args[0] = zen::val_bool(effect && effect->isPlaying());
+    return 1;
+}
+
+static int particleEffectIsFinished(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    ParticleEffect* effect = selfParticleEffect(args);
+    args[0] = zen::val_bool(effect && effect->isFinished());
+    return 1;
+}
+
+static int particleEffectGetUseOwnerDirection(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    ParticleEffect* effect = selfParticleEffect(args);
+    args[0] = zen::val_bool(effect && effect->useOwnerDirection());
+    return 1;
+}
+
+static int particleEffectSetUseOwnerDirection(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (ParticleEffect* effect = selfParticleEffect(args))
+        if (nargs >= 1)
+            effect->setUseOwnerDirection(zen::is_truthy(args[0]));
+    return 0;
+}
+
+// -------------------------------------------------------------------- Beam
+
+static int beamSetPoints(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Beam* beam = selfBeam(args))
+        if (nargs >= 2 && isVec3Instance(args[0]) && isVec3Instance(args[1]))
+            beam->setPoints(readVec3(args[0]), readVec3(args[1]));
+    return 0;
+}
+
+static int beamGetStart(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)nargs;
+    Beam* beam = selfBeam(args);
+    args[0] = beam ? makeVec3(vm, beam->start()) : zen::val_nil();
+    return 1;
+}
+
+static int beamGetEnd(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)nargs;
+    Beam* beam = selfBeam(args);
+    args[0] = beam ? makeVec3(vm, beam->end()) : zen::val_nil();
+    return 1;
+}
+
+static int beamGetWidth(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Beam* beam = selfBeam(args);
+    args[0] = zen::val_float(beam ? (f64)beam->width() : 0.0);
+    return 1;
+}
+
+static int beamSetWidth(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Beam* beam = selfBeam(args))
+        if (nargs >= 1)
+            beam->setWidth((f32)zen::to_number(args[0]));
+    return 0;
+}
+
+static int beamGetSegmentLength(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Beam* beam = selfBeam(args);
+    args[0] = zen::val_float(beam ? (f64)beam->segmentLength() : 0.0);
+    return 1;
+}
+
+static int beamSetSegmentLength(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Beam* beam = selfBeam(args))
+        if (nargs >= 1)
+            beam->setSegmentLength((f32)zen::to_number(args[0]));
+    return 0;
+}
+
+static int beamGetTravelTime(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Beam* beam = selfBeam(args);
+    args[0] = zen::val_float(beam ? (f64)beam->travelTime() : 0.0);
+    return 1;
+}
+
+static int beamSetTravelTime(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Beam* beam = selfBeam(args))
+        if (nargs >= 1)
+            beam->setTravelTime((f32)zen::to_number(args[0]));
+    return 0;
+}
+
+// colorHead/colorTail cross into script as packed 0xAARRGGBB ints, the same
+// representation Color already converts to/from (Color::operator u32(),
+// Color(u32)) - no new wrapper class for four bytes.
+static int beamSetColor(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Beam* beam = selfBeam(args))
+        if (nargs >= 1)
+        {
+            const Color head(static_cast<u32>(zen::to_integer(args[0])));
+            const Color tail = nargs >= 2 ? Color(static_cast<u32>(zen::to_integer(args[1])))
+                                           : Color(Color::Transparent);
+            beam->setColor(head, tail);
+        }
+    return 0;
+}
+
+static int beamGetColorHead(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Beam* beam = selfBeam(args);
+    args[0] = zen::val_int(beam ? (s64)beam->colorHead().value() : 0);
+    return 1;
+}
+
+static int beamGetColorTail(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Beam* beam = selfBeam(args);
+    args[0] = zen::val_int(beam ? (s64)beam->colorTail().value() : 0);
+    return 1;
+}
+
+static int beamFire(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    if (Beam* beam = selfBeam(args))
+        beam->fire();
+    return 0;
+}
+
+static int beamIsFiring(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Beam* beam = selfBeam(args);
+    args[0] = zen::val_bool(beam && beam->isFiring());
+    return 1;
+}
+
+// ---------------------------------------------------------------- Billboard
+
+static int billboardSetSize(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Billboard* billboard = selfBillboard(args))
+        if (nargs >= 2)
+            billboard->setSize((f32)zen::to_number(args[0]), (f32)zen::to_number(args[1]));
+    return 0;
+}
+
+static int billboardGetSize(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Billboard* billboard = selfBillboard(args);
+    const glm::vec2 size = billboard ? billboard->size() : glm::vec2(0.0f);
+    args[0] = zen::val_float(size.x);
+    args[1] = zen::val_float(size.y);
+    return 2;
+}
+
+static int billboardSetColor(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Billboard* billboard = selfBillboard(args))
+        if (nargs >= 1)
+            billboard->setColor(Color(static_cast<u32>(zen::to_integer(args[0]))));
+    return 0;
+}
+
+static int billboardGetColor(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Billboard* billboard = selfBillboard(args);
+    args[0] = zen::val_int(billboard ? (s64)billboard->color().value() : 0);
+    return 1;
+}
+
+// ----------------------------------------------------------------- Ragdoll
+
+static int ragdollActivate(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Ragdoll* ragdoll = selfRagdoll(args);
+    args[0] = zen::val_bool(ragdoll && ragdoll->activate());
+    return 1;
+}
+
+static int ragdollDeactivate(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    if (Ragdoll* ragdoll = selfRagdoll(args))
+        ragdoll->deactivate();
+    return 0;
+}
+
+static int ragdollIsActive(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Ragdoll* ragdoll = selfRagdoll(args);
+    args[0] = zen::val_bool(ragdoll && ragdoll->active());
+    return 1;
+}
+
+static int ragdollIsValid(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Ragdoll* ragdoll = selfRagdoll(args);
+    args[0] = zen::val_bool(ragdoll && ragdoll->valid());
+    return 1;
+}
+
+static int ragdollGetCollisionMask(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Ragdoll* ragdoll = selfRagdoll(args);
+    args[0] = zen::val_int(ragdoll ? (s64)ragdoll->collisionMask() : 0);
+    return 1;
+}
+
+static int ragdollSetCollisionMask(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Ragdoll* ragdoll = selfRagdoll(args))
+        if (nargs >= 1)
+            ragdoll->setCollisionMask((u32)zen::to_integer(args[0]));
+    return 0;
+}
+
+// ---------------------------------------------------------------- SoftBody
+
+static int softBodySetWind(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (SoftBody* softBody = selfSoftBody(args))
+        if (nargs >= 1 && isVec3Instance(args[0]))
+            softBody->setWind(readVec3(args[0]));
+    return 0;
+}
+
+static int softBodyGetWind(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)nargs;
+    SoftBody* softBody = selfSoftBody(args);
+    args[0] = softBody ? makeVec3(vm, softBody->wind()) : zen::val_nil();
+    return 1;
+}
+
+static int softBodySetTotalMass(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (SoftBody* softBody = selfSoftBody(args))
+        if (nargs >= 1)
+            softBody->setTotalMass((f32)zen::to_number(args[0]));
+    return 0;
+}
+
+static int softBodyRebuild(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    SoftBody* softBody = selfSoftBody(args);
+    args[0] = zen::val_bool(softBody && softBody->rebuild());
+    return 1;
+}
+
+static int softBodyReset(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    SoftBody* softBody = selfSoftBody(args);
+    args[0] = zen::val_bool(softBody && softBody->reset());
+    return 1;
+}
+
+static int softBodyGetParticleCount(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    SoftBody* softBody = selfSoftBody(args);
+    args[0] = zen::val_int(softBody ? (s64)softBody->particleCount() : 0);
+    return 1;
+}
+
+static int softBodySetPinned(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (SoftBody* softBody = selfSoftBody(args))
+        if (nargs >= 2)
+            softBody->setPinned((u32)zen::to_integer(args[0]), zen::is_truthy(args[1]));
+    return 0;
+}
+
+static int softBodyGetParticlePosition(zen::VM* vm, zen::Value* args, int nargs)
+{
+    SoftBody* softBody = selfSoftBody(args);
+    if (!softBody || nargs < 1)
+    {
+        args[0] = zen::val_nil();
+        return 1;
+    }
+    args[0] = makeVec3(vm, softBody->particlePosition((u32)zen::to_integer(args[0])));
+    return 1;
+}
+
+static int softBodySetTwoWayCoupling(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (SoftBody* softBody = selfSoftBody(args))
+        if (nargs >= 1)
+            softBody->setTwoWayCoupling(zen::is_truthy(args[0]));
+    return 0;
+}
+
+static int softBodyGetTwoWayCoupling(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    SoftBody* softBody = selfSoftBody(args);
+    args[0] = zen::val_bool(softBody && softBody->twoWayCoupling());
+    return 1;
+}
+
+static int softBodySetPressure(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (SoftBody* softBody = selfSoftBody(args))
+        if (nargs >= 1)
+            softBody->setPressure((f32)zen::to_number(args[0]));
+    return 0;
+}
+
+static int softBodyGetPressure(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    SoftBody* softBody = selfSoftBody(args);
+    args[0] = zen::val_float(softBody ? static_cast<f64>(softBody->pressure()) : 0.0);
+    return 1;
+}
+
+static int softBodyGetHasVolumeConstraint(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    SoftBody* softBody = selfSoftBody(args);
+    args[0] = zen::val_bool(softBody && softBody->hasVolumeConstraint());
+    return 1;
+}
+
+static int softBodyGetCurrentVolume(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    SoftBody* softBody = selfSoftBody(args);
+    args[0] = zen::val_float(softBody ? static_cast<f64>(softBody->currentVolume()) : 0.0);
+    return 1;
+}
+
+// ------------------------------------------------------------ MorphRenderer
+
+static int morphRendererPlay(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    MorphRenderer* renderer = selfMorphRenderer(args);
+    if (!renderer || nargs < 1 || !zen::is_string(args[0]))
+    {
+        args[0] = zen::val_bool(false);
+        return 1;
+    }
+    const std::string clip(zen::safe_string_chars(args[0]), (usize)zen::safe_string_len(args[0]));
+    const f32 blendTime = nargs >= 2 ? static_cast<f32>(zen::to_number(args[1])) : 0.15f;
+    args[0] = zen::val_bool(renderer->play(clip, blendTime));
+    return 1;
+}
+
+static int morphRendererSeek(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (MorphRenderer* renderer = selfMorphRenderer(args))
+        if (nargs >= 1)
+            renderer->seek(static_cast<f32>(zen::to_number(args[0])));
+    return 0;
+}
+
+static int morphRendererGetCurrentClip(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)nargs;
+    MorphRenderer* renderer = selfMorphRenderer(args);
+    if (!renderer)
+    {
+        args[0] = zen::val_obj((zen::Obj*)vm->make_string("", 0));
+        return 1;
+    }
+    const std::string& current = renderer->animator().currentClip();
+    args[0] = zen::val_obj((zen::Obj*)vm->make_string(current.c_str(), (int)current.size()));
+    return 1;
+}
+
+static int morphRendererGetTime(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    MorphRenderer* renderer = selfMorphRenderer(args);
+    args[0] = zen::val_float(renderer ? static_cast<f64>(renderer->animator().time()) : 0.0);
+    return 1;
+}
+
+static int morphRendererSetAnimationEnabled(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (MorphRenderer* renderer = selfMorphRenderer(args))
+        if (nargs >= 1)
+            renderer->setAnimationEnabled(zen::is_truthy(args[0]));
+    return 0;
+}
+
+static int morphRendererGetAnimationEnabled(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    MorphRenderer* renderer = selfMorphRenderer(args);
+    args[0] = zen::val_bool(renderer && renderer->animationEnabled());
+    return 1;
+}
+
+static int morphRendererHasClip(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    MorphRenderer* renderer = selfMorphRenderer(args);
+    if (!renderer || nargs < 1 || !zen::is_string(args[0]))
+    {
+        args[0] = zen::val_bool(false);
+        return 1;
+    }
+    const std::string clip(zen::safe_string_chars(args[0]), (usize)zen::safe_string_len(args[0]));
+    args[0] = zen::val_bool(renderer->animator().hasClip(clip));
+    return 1;
+}
+
+// ---------------------------------------------------------------- Fracture
+
+static int fractureBake(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Fracture* fracture = selfFracture(args);
+    args[0] = zen::val_bool(fracture && fracture->bake());
+    return 1;
+}
+
+static int fractureBreak(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Fracture* fracture = selfFracture(args);
+    args[0] = zen::val_bool(fracture && fracture->doBreak());
+    return 1;
+}
+
+static int fractureBreakAt(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    Fracture* fracture = selfFracture(args);
+    if (!fracture || nargs < 2 || !isVec3Instance(args[0]))
+    {
+        args[0] = zen::val_bool(false);
+        return 1;
+    }
+    args[0] = zen::val_bool(fracture->breakAt(readVec3(args[0]), (f32)zen::to_number(args[1])));
+    return 1;
+}
+
+static int fractureIsBaked(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Fracture* fracture = selfFracture(args);
+    args[0] = zen::val_bool(fracture && fracture->baked());
+    return 1;
+}
+
+static int fractureIsBroken(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Fracture* fracture = selfFracture(args);
+    args[0] = zen::val_bool(fracture && fracture->broken());
+    return 1;
+}
+
+static int fractureGetShardCount(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Fracture* fracture = selfFracture(args);
+    args[0] = zen::val_int(fracture ? (s64)fracture->shardCount() : 0);
+    return 1;
+}
+
 static void sceneScriptBindingsInit(zen::VM* vm)
 {
     // Match the script-side shape used by Kinetix2D without importing its
@@ -1415,7 +2516,7 @@ static void sceneScriptBindingsInit(zen::VM* vm)
     scriptComponent.field("node");
     scriptComponent.constructable(false).persistent(false).end();
 
-    vm->def_class("Vec3")
+    gVec3Class = vm->def_class("Vec3")
         .field("x")
         .field("y")
         .field("z")
@@ -1430,7 +2531,7 @@ static void sceneScriptBindingsInit(zen::VM* vm)
 
     // Built only from C++ (makeMoveResult) as the return value of
     // CharacterController.move() - a script never constructs one directly.
-    vm->def_class("MoveResult")
+    gMoveResultClass = vm->def_class("MoveResult")
         .field("collided")
         .field("grounded")
         .field("normal")
@@ -1519,6 +2620,8 @@ static void sceneScriptBindingsInit(zen::VM* vm)
         .method("add_component", goAddComponent, 1)
         .method("remove_component", goRemoveComponent, 1)
         .method("has_component", goHasComponent, 1)
+        .method("has_script", goHasScript, 0)
+        .method("send_event", goSendEvent, 2)
         .constructable(false)
         .persistent(false)
         .end();
@@ -1529,6 +2632,19 @@ static void sceneScriptBindingsInit(zen::VM* vm)
         .method("destroy", sceneDestroy, 1)
         .method("reparent", sceneReparent, 2)
         .method("get_root", sceneGetRoot, 0)
+        .method("raycast", sceneRaycast, 4)
+        .method("instantiate", sceneInstantiate, 2)
+        .constructable(false)
+        .persistent(false)
+        .end();
+
+    // Built only from C++ (makeRaycastHit) as the return value of
+    // Scene.raycast() - a script never constructs one directly.
+    gRaycastHitClass = vm->def_class("RaycastHit")
+        .field("point")
+        .field("normal")
+        .field("distance")
+        .field("game_object")
         .constructable(false)
         .persistent(false)
         .end();
@@ -2223,6 +3339,218 @@ static int animatorClearIKChains(zen::VM* vm, zen::Value* args, int nargs)
     return 0;
 }
 
+// ------------------------------------------------------------- BoxCollider
+
+static int boxColliderGetCenter(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)nargs;
+    BoxCollider* collider = selfBoxCollider(args);
+    args[0] = makeVec3(vm, collider ? collider->center() : glm::vec3(0.0f));
+    return 1;
+}
+
+static int boxColliderSetCenter(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (BoxCollider* collider = selfBoxCollider(args))
+        if (nargs >= 1)
+            collider->setCenter(readVec3(args[0]));
+    return 0;
+}
+
+static int boxColliderGetSize(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)nargs;
+    BoxCollider* collider = selfBoxCollider(args);
+    args[0] = makeVec3(vm, collider ? collider->size() : glm::vec3(0.0f));
+    return 1;
+}
+
+static int boxColliderSetSize(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (BoxCollider* collider = selfBoxCollider(args))
+        if (nargs >= 1)
+            collider->setSize(readVec3(args[0]));
+    return 0;
+}
+
+// ---------------------------------------------------------- SphereCollider
+
+static int sphereColliderGetCenter(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)nargs;
+    SphereCollider* collider = selfSphereCollider(args);
+    args[0] = makeVec3(vm, collider ? collider->center() : glm::vec3(0.0f));
+    return 1;
+}
+
+static int sphereColliderSetCenter(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (SphereCollider* collider = selfSphereCollider(args))
+        if (nargs >= 1)
+            collider->setCenter(readVec3(args[0]));
+    return 0;
+}
+
+static int sphereColliderGetRadius(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    SphereCollider* collider = selfSphereCollider(args);
+    args[0] = zen::val_float(collider ? (f64)collider->radius() : 0.0);
+    return 1;
+}
+
+static int sphereColliderSetRadius(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (SphereCollider* collider = selfSphereCollider(args))
+        if (nargs >= 1)
+            collider->setRadius((f32)zen::to_number(args[0]));
+    return 0;
+}
+
+// --------------------------------------------------------- CapsuleCollider
+
+static int capsuleColliderGetCenter(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)nargs;
+    CapsuleCollider* collider = selfCapsuleCollider(args);
+    args[0] = makeVec3(vm, collider ? collider->center() : glm::vec3(0.0f));
+    return 1;
+}
+
+static int capsuleColliderSetCenter(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (CapsuleCollider* collider = selfCapsuleCollider(args))
+        if (nargs >= 1)
+            collider->setCenter(readVec3(args[0]));
+    return 0;
+}
+
+static int capsuleColliderGetRadius(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    CapsuleCollider* collider = selfCapsuleCollider(args);
+    args[0] = zen::val_float(collider ? (f64)collider->radius() : 0.0);
+    return 1;
+}
+
+static int capsuleColliderSetRadius(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (CapsuleCollider* collider = selfCapsuleCollider(args))
+        if (nargs >= 1)
+            collider->setRadius((f32)zen::to_number(args[0]));
+    return 0;
+}
+
+static int capsuleColliderGetHeight(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    CapsuleCollider* collider = selfCapsuleCollider(args);
+    args[0] = zen::val_float(collider ? (f64)collider->height() : 0.0);
+    return 1;
+}
+
+static int capsuleColliderSetHeight(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (CapsuleCollider* collider = selfCapsuleCollider(args))
+        if (nargs >= 1)
+            collider->setHeight((f32)zen::to_number(args[0]));
+    return 0;
+}
+
+static int capsuleColliderGetDirection(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    CapsuleCollider* collider = selfCapsuleCollider(args);
+    args[0] = zen::val_int(collider ? (s64)static_cast<u8>(collider->direction()) : 0);
+    return 1;
+}
+
+static int capsuleColliderSetDirection(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (CapsuleCollider* collider = selfCapsuleCollider(args))
+        if (nargs >= 1)
+            collider->setDirection(
+                static_cast<CapsuleColliderDirection>(zen::to_integer(args[0])));
+    return 0;
+}
+
+// ----------------------------------------------------------- PlaneCollider
+
+static int planeColliderGetCenter(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)nargs;
+    PlaneCollider* collider = selfPlaneCollider(args);
+    args[0] = makeVec3(vm, collider ? collider->center() : glm::vec3(0.0f));
+    return 1;
+}
+
+static int planeColliderSetCenter(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (PlaneCollider* collider = selfPlaneCollider(args))
+        if (nargs >= 1)
+            collider->setCenter(readVec3(args[0]));
+    return 0;
+}
+
+static int planeColliderGetNormal(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)nargs;
+    PlaneCollider* collider = selfPlaneCollider(args);
+    args[0] = makeVec3(vm, collider ? collider->normal() : glm::vec3(0.0f, 1.0f, 0.0f));
+    return 1;
+}
+
+static int planeColliderSetNormal(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (PlaneCollider* collider = selfPlaneCollider(args))
+        if (nargs >= 1)
+            collider->setNormal(readVec3(args[0]));
+    return 0;
+}
+
+// ------------------------------------------------------------ MeshCollider
+
+static int meshColliderGetConvex(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    MeshCollider* collider = selfMeshCollider(args);
+    args[0] = zen::val_bool(collider && collider->convex());
+    return 1;
+}
+
+static int meshColliderSetConvex(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (MeshCollider* collider = selfMeshCollider(args))
+        if (nargs >= 1)
+            collider->setConvex(zen::is_truthy(args[0]));
+    return 0;
+}
+
+static int meshColliderRebuild(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    MeshCollider* collider = selfMeshCollider(args);
+    args[0] = zen::val_bool(collider && collider->rebuild());
+    return 1;
+}
+
 void SceneScriptBindings::registerComponentClasses(ScriptCache& cache)
 {
     zen::VM& vm = cache.vm();
@@ -2344,6 +3672,54 @@ void SceneScriptBindings::registerComponentClasses(ScriptCache& cache)
     rigidBody.persistent(true).constructable(false);
     cache.setComponentClass(ComponentType::RigidBody, rigidBody.end());
 
+    auto boxCollider = vm.def_class("BoxCollider");
+    boxCollider.parent("Component");
+    boxCollider.method("get_center", boxColliderGetCenter, 0);
+    boxCollider.method("set_center", boxColliderSetCenter, 1);
+    boxCollider.method("get_size", boxColliderGetSize, 0);
+    boxCollider.method("set_size", boxColliderSetSize, 1);
+    boxCollider.persistent(true).constructable(false);
+    cache.setComponentClass(ComponentType::BoxCollider, boxCollider.end());
+
+    auto sphereCollider = vm.def_class("SphereCollider");
+    sphereCollider.parent("Component");
+    sphereCollider.method("get_center", sphereColliderGetCenter, 0);
+    sphereCollider.method("set_center", sphereColliderSetCenter, 1);
+    sphereCollider.method("get_radius", sphereColliderGetRadius, 0);
+    sphereCollider.method("set_radius", sphereColliderSetRadius, 1);
+    sphereCollider.persistent(true).constructable(false);
+    cache.setComponentClass(ComponentType::SphereCollider, sphereCollider.end());
+
+    auto capsuleCollider = vm.def_class("CapsuleCollider");
+    capsuleCollider.parent("Component");
+    capsuleCollider.method("get_center", capsuleColliderGetCenter, 0);
+    capsuleCollider.method("set_center", capsuleColliderSetCenter, 1);
+    capsuleCollider.method("get_radius", capsuleColliderGetRadius, 0);
+    capsuleCollider.method("set_radius", capsuleColliderSetRadius, 1);
+    capsuleCollider.method("get_height", capsuleColliderGetHeight, 0);
+    capsuleCollider.method("set_height", capsuleColliderSetHeight, 1);
+    capsuleCollider.method("get_direction", capsuleColliderGetDirection, 0);
+    capsuleCollider.method("set_direction", capsuleColliderSetDirection, 1);
+    capsuleCollider.persistent(true).constructable(false);
+    cache.setComponentClass(ComponentType::CapsuleCollider, capsuleCollider.end());
+
+    auto planeCollider = vm.def_class("PlaneCollider");
+    planeCollider.parent("Component");
+    planeCollider.method("get_center", planeColliderGetCenter, 0);
+    planeCollider.method("set_center", planeColliderSetCenter, 1);
+    planeCollider.method("get_normal", planeColliderGetNormal, 0);
+    planeCollider.method("set_normal", planeColliderSetNormal, 1);
+    planeCollider.persistent(true).constructable(false);
+    cache.setComponentClass(ComponentType::PlaneCollider, planeCollider.end());
+
+    auto meshCollider = vm.def_class("MeshCollider");
+    meshCollider.parent("Component");
+    meshCollider.method("get_convex", meshColliderGetConvex, 0);
+    meshCollider.method("set_convex", meshColliderSetConvex, 1);
+    meshCollider.method("rebuild", meshColliderRebuild, 0);
+    meshCollider.persistent(true).constructable(false);
+    cache.setComponentClass(ComponentType::MeshCollider, meshCollider.end());
+
     auto joint = vm.def_class("Joint");
     joint.parent("Component");
     joint.method("get_kind", jointGetKind, 0);
@@ -2355,6 +3731,139 @@ void SceneScriptBindings::registerComponentClasses(ScriptCache& cache)
     joint.method("set_enabled", jointSetEnabled, 1);
     joint.persistent(true).constructable(false);
     cache.setComponentClass(ComponentType::Joint, joint.end());
+
+    auto agent = vm.def_class("Agent");
+    agent.parent("Component");
+    agent.method("set_goal", agentSetGoal, 1);
+    agent.method("get_goal", agentGetGoal, 0);
+    agent.method("goal_reached", agentGoalReached, 0);
+    agent.method("get_goal_radius", agentGetGoalRadius, 0);
+    agent.method("set_goal_radius", agentSetGoalRadius, 1);
+    agent.method("get_max_speed", agentGetMaxSpeed, 0);
+    agent.method("set_max_speed", agentSetMaxSpeed, 1);
+    agent.method("get_desired_speed", agentGetDesiredSpeed, 0);
+    agent.method("set_desired_speed", agentSetDesiredSpeed, 1);
+    agent.method("get_radius", agentGetRadius, 0);
+    agent.method("set_radius", agentSetRadius, 1);
+    agent.method("get_sense_range", agentGetSenseRange, 0);
+    agent.method("set_sense_range", agentSetSenseRange, 1);
+    agent.method("get_friend_mask", agentGetFriendMask, 0);
+    agent.method("set_friend_mask", agentSetFriendMask, 1);
+    agent.method("get_enemy_mask", agentGetEnemyMask, 0);
+    agent.method("get_type", agentGetType, 0);
+    agent.method("set_type", agentSetType, 1);
+    agent.persistent(true).constructable(false);
+    cache.setComponentClass(ComponentType::Agent, agent.end());
+
+    auto audioPlayer = vm.def_class("AudioPlayer");
+    audioPlayer.parent("Component");
+    audioPlayer.method("play", audioPlayerPlay, 0);
+    audioPlayer.method("stop", audioPlayerStop, 0);
+    audioPlayer.method("pause", audioPlayerPause, 0);
+    audioPlayer.method("resume", audioPlayerResume, 0);
+    audioPlayer.method("is_playing", audioPlayerIsPlaying, 0);
+    audioPlayer.method("get_volume", audioPlayerGetVolume, 0);
+    audioPlayer.method("set_volume", audioPlayerSetVolume, 1);
+    audioPlayer.method("get_pitch", audioPlayerGetPitch, 0);
+    audioPlayer.method("set_pitch", audioPlayerSetPitch, 1);
+    audioPlayer.method("get_pan", audioPlayerGetPan, 0);
+    audioPlayer.method("set_pan", audioPlayerSetPan, 1);
+    audioPlayer.method("get_loop", audioPlayerGetLoop, 0);
+    audioPlayer.method("set_loop", audioPlayerSetLoop, 1);
+    audioPlayer.persistent(true).constructable(false);
+    cache.setComponentClass(ComponentType::AudioPlayer, audioPlayer.end());
+
+    auto particleEffect = vm.def_class("ParticleEffect");
+    particleEffect.parent("Component");
+    particleEffect.method("play", particleEffectPlay, 0);
+    particleEffect.method("stop", particleEffectStop, 0);
+    particleEffect.method("is_playing", particleEffectIsPlaying, 0);
+    particleEffect.method("is_finished", particleEffectIsFinished, 0);
+    particleEffect.method("get_use_owner_direction", particleEffectGetUseOwnerDirection, 0);
+    particleEffect.method("set_use_owner_direction", particleEffectSetUseOwnerDirection, 1);
+    particleEffect.persistent(true).constructable(false);
+    cache.setComponentClass(ComponentType::ParticleEffect, particleEffect.end());
+
+    auto beam = vm.def_class("Beam");
+    beam.parent("Component");
+    beam.method("set_points", beamSetPoints, 2);
+    beam.method("get_start", beamGetStart, 0);
+    beam.method("get_end", beamGetEnd, 0);
+    beam.method("get_width", beamGetWidth, 0);
+    beam.method("set_width", beamSetWidth, 1);
+    beam.method("get_segment_length", beamGetSegmentLength, 0);
+    beam.method("set_segment_length", beamSetSegmentLength, 1);
+    beam.method("get_travel_time", beamGetTravelTime, 0);
+    beam.method("set_travel_time", beamSetTravelTime, 1);
+    beam.method("set_color", beamSetColor, 2);
+    beam.method("get_color_head", beamGetColorHead, 0);
+    beam.method("get_color_tail", beamGetColorTail, 0);
+    beam.method("fire", beamFire, 0);
+    beam.method("is_firing", beamIsFiring, 0);
+    beam.persistent(true).constructable(false);
+    cache.setComponentClass(ComponentType::Beam, beam.end());
+
+    auto billboard = vm.def_class("Billboard");
+    billboard.parent("Component");
+    billboard.method("set_size", billboardSetSize, 2);
+    billboard.method("get_size", billboardGetSize, 0);
+    billboard.method("set_color", billboardSetColor, 1);
+    billboard.method("get_color", billboardGetColor, 0);
+    billboard.persistent(true).constructable(false);
+    cache.setComponentClass(ComponentType::Billboard, billboard.end());
+
+    auto ragdoll = vm.def_class("Ragdoll");
+    ragdoll.parent("Component");
+    ragdoll.method("activate", ragdollActivate, 0);
+    ragdoll.method("deactivate", ragdollDeactivate, 0);
+    ragdoll.method("is_active", ragdollIsActive, 0);
+    ragdoll.method("is_valid", ragdollIsValid, 0);
+    ragdoll.method("get_collision_mask", ragdollGetCollisionMask, 0);
+    ragdoll.method("set_collision_mask", ragdollSetCollisionMask, 1);
+    ragdoll.persistent(true).constructable(false);
+    cache.setComponentClass(ComponentType::Ragdoll, ragdoll.end());
+
+    auto softBody = vm.def_class("SoftBody");
+    softBody.parent("Component");
+    softBody.method("set_wind", softBodySetWind, 1);
+    softBody.method("get_wind", softBodyGetWind, 0);
+    softBody.method("set_total_mass", softBodySetTotalMass, 1);
+    softBody.method("rebuild", softBodyRebuild, 0);
+    softBody.method("reset", softBodyReset, 0);
+    softBody.method("get_particle_count", softBodyGetParticleCount, 0);
+    softBody.method("set_pinned", softBodySetPinned, 2);
+    softBody.method("get_particle_position", softBodyGetParticlePosition, 1);
+    softBody.method("set_two_way_coupling", softBodySetTwoWayCoupling, 1);
+    softBody.method("get_two_way_coupling", softBodyGetTwoWayCoupling, 0);
+    softBody.method("set_pressure", softBodySetPressure, 1);
+    softBody.method("get_pressure", softBodyGetPressure, 0);
+    softBody.method("has_volume_constraint", softBodyGetHasVolumeConstraint, 0);
+    softBody.method("get_current_volume", softBodyGetCurrentVolume, 0);
+    softBody.persistent(true).constructable(false);
+    cache.setComponentClass(ComponentType::SoftBody, softBody.end());
+
+    auto fracture = vm.def_class("Fracture");
+    fracture.parent("Component");
+    fracture.method("bake", fractureBake, 0);
+    fracture.method("break", fractureBreak, 0);
+    fracture.method("break_at", fractureBreakAt, 2);
+    fracture.method("is_baked", fractureIsBaked, 0);
+    fracture.method("is_broken", fractureIsBroken, 0);
+    fracture.method("get_shard_count", fractureGetShardCount, 0);
+    fracture.persistent(true).constructable(false);
+    cache.setComponentClass(ComponentType::Fracture, fracture.end());
+
+    auto morphRenderer = vm.def_class("MorphRenderer");
+    morphRenderer.parent("Component");
+    morphRenderer.method("play", morphRendererPlay, 2);
+    morphRenderer.method("seek", morphRendererSeek, 1);
+    morphRenderer.method("get_current_clip", morphRendererGetCurrentClip, 0);
+    morphRenderer.method("get_time", morphRendererGetTime, 0);
+    morphRenderer.method("set_animation_enabled", morphRendererSetAnimationEnabled, 1);
+    morphRenderer.method("get_animation_enabled", morphRendererGetAnimationEnabled, 0);
+    morphRenderer.method("has_clip", morphRendererHasClip, 1);
+    morphRenderer.persistent(true).constructable(false);
+    cache.setComponentClass(ComponentType::MorphRenderer, morphRenderer.end());
 }
 
 static const zen::NativeLib kSceneScriptLib = {

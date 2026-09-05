@@ -1720,9 +1720,27 @@ bool AssetManager::exportMesh(MeshHandle handle, const std::string& filename,
 }
 
 bool AssetManager::saveMesh(const MeshData& mesh, const std::string& filename,
-                            const std::string& skeletonFile) const
+                            const std::string& skeletonFile, const std::string& morphFile) const
 {
-    return saveRadionMesh(filename, mesh, skeletonFile);
+    if (!saveRadionMesh(filename, mesh, skeletonFile, morphFile))
+        return false;
+
+    // The mesh and its materials are one asset, saved as a pair - every
+    // existing caller already wrote a same-named .material right after this
+    // returned, which is the sidecar this replaces. Overwriting it here is
+    // deliberate, not merely convenient: a mesh with materials but no sidecar
+    // next to it is a state nothing in the editor can tell apart from "the
+    // write failed", and the alternative (skip when a file is already there)
+    // would leave a renamed/deduplicated material list saved by the caller
+    // silently unwritten the next time the same mesh is saved again.
+    if (!mesh.materials.empty())
+    {
+        const std::string materialFile = FileSystem::withoutExtension(filename) + ".material";
+        if (!MaterialManager::getSingleton().save(materialFile, materialsForSidecar(mesh)))
+            Log::error("AssetManager: saved '%s' but could not write '%s'", filename.c_str(),
+                      materialFile.c_str());
+    }
+    return true;
 }
 
 void AssetManager::release(Mesh& mesh) const

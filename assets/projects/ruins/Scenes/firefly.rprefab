@@ -1,0 +1,192 @@
+{
+  "format": "radion-scene",
+  "scene": {
+    "activeCamera": null,
+    "name": "lowpoly_firefly-lowres-texture",
+    "objects": [
+      {
+        "components": [
+          {
+            "active": true,
+            "componentId": 1,
+            "materialOverrides": [],
+            "mesh": {
+              "file": "/media/projectos/projects/cpp/Radion/assets/projects/ruins/Assets/lowpoly_firefly-lowres-texture.rmesh",
+              "params": [
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              "source": "File"
+            },
+            "type": "MeshRenderer",
+            "version": 1,
+            "visibleInReflections": true
+          },
+          {
+            "active": true,
+            "clip": "Firefly_Armature|Firefly_Landed_Fly_01",
+            "clips": [
+              "lowpoly_firefly-lowres-texture_Firefly_Armature_Firefly_Landed_Fly_01.ranim",
+              "lowpoly_firefly-lowres-texture_Firefly_Armature_Firefly_Landed_Idol_01.ranim"
+            ],
+            "componentId": 2,
+            "skeleton": "/media/projectos/projects/cpp/Radion/assets/projects/ruins/Assets/lowpoly_firefly-lowres-texture.rskel",
+            "time": 2345.386962890625,
+            "type": "Animator",
+            "version": 1
+          },
+          {
+            "active": true,
+            "agentType": 0,
+            "behaviors": [
+              {
+                "gain": 1.0,
+                "params": {
+                  "Max Rate Change": 0.30000001192092896,
+                  "Min Random Move": -0.6349999904632568,
+                  "Min Rate Change": 0.05000000074505806,
+                  "Rand Move X Chance": 0.10000000149011612,
+                  "Rand Move Y Chance": 0.0,
+                  "Rand Move Z Chance": 0.10000000149011612
+                },
+                "type": "Cruising"
+              },
+              {
+                "gain": 1.0,
+                "params": {
+                  "Sphere Center": [
+                    0.0,
+                    0.0,
+                    -5.25
+                  ],
+                  "Sphere Radius": 12.034000396728516
+                },
+                "type": "StayWithinSphere"
+              },
+              {
+                "gain": 1.0,
+                "params": {
+                  "Max Separation %": 1.0,
+                  "Min Separation %": 0.20000000298023224,
+                  "Separation Distance": 4.0
+                },
+                "type": "Separation"
+              },
+              {
+                "gain": 1.0,
+                "params": {
+                  "Min Time To Collision": 2.0
+                },
+                "type": "ObstacleAvoidance"
+              }
+            ],
+            "componentId": 4,
+            "desiredSpeed": 2.0,
+            "friendMask": 0,
+            "groupId": 1,
+            "health": 100.0,
+            "maxForce": 1.0,
+            "maxSpeed": 0.9900000095367432,
+            "modelYawOffset": 180.0,
+            "moveScalars": [
+              1.0,
+              0.0,
+              1.0
+            ],
+            "radius": 0.5,
+            "senseRange": 4.0,
+            "syncPosition": true,
+            "syncRotation": true,
+            "type": "Agent",
+            "version": 1
+          }
+        ],
+        "flags": {
+          "active": true,
+          "static": false,
+          "visible": true
+        },
+        "id": 3,
+        "name": "lowpoly_firefly-lowres-texture",
+        "parent": null,
+        "tag": "",
+        "transform": {
+          "position": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.7071068286895752,
+            0.0,
+            -0.7071067094802856
+          ],
+          "scale": [
+            3.0510001182556152,
+            3.0510001182556152,
+            3.0510001182556152
+          ]
+        }
+      },
+      {
+        "components": [
+          {
+            "active": true,
+            "castShadows": true,
+            "color": [
+              0.9656862616539001,
+              0.9434097409248352,
+              0.7763360142707825
+            ],
+            "componentId": 1,
+            "height": 0.0,
+            "innerAngle": 0.0,
+            "intensity": 0.699999988079071,
+            "lightType": "Point",
+            "outerAngle": 0.0,
+            "range": 6.099999904632568,
+            "type": "Light",
+            "version": 1,
+            "volumetric": true,
+            "width": 0.0
+          }
+        ],
+        "flags": {
+          "active": true,
+          "static": false,
+          "visible": true
+        },
+        "id": 4,
+        "name": "Point Light",
+        "parent": 3,
+        "tag": "",
+        "transform": {
+          "position": [
+            2.8056108547502845e-08,
+            0.0,
+            -0.09240968525409698
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            1.0
+          ]
+        }
+      }
+    ]
+  },
+  "version": 1
+}

@@ -2,6 +2,7 @@
 
 #include "Scene.h"
 #include "collision/CollisionShape.h"
+#include "dynamics/ConeTwistJoint.h"
 #include "dynamics/ContactSolver.h"
 #include "dynamics/DistanceJoint.h"
 #include "dynamics/FixedJoint.h"
@@ -1000,6 +1001,94 @@ void testWarmStartDoesNotInjectEnergy()
     CHECK(maxSpeed < 8.0f);
 }
 
+// ------------------------------------------------------------------ ConeTwistJoint
+
+// Angle between the arm's own twist axis (rotated into world space by its
+// current orientation) and the same axis at rest - independent of
+// ConeTwistJoint's own internal swing/twist decomposition, so this is a
+// check on the joint's actual effect, not a restatement of its own formula.
+f32 swungAngleFromRest(const RigidBody& arm, const glm::vec3& restWorldTwistAxis)
+{
+    const glm::vec3 currentAxis = arm.directionToWorld(glm::vec3(1.0f, 0.0f, 0.0f));
+    const f32 cosine = glm::clamp(glm::dot(currentAxis, restWorldTwistAxis), -1.0f, 1.0f);
+    return std::acos(cosine);
+}
+
+void testConeTwistJointSwingHoldsAtItsLimit()
+{
+    RigidBody anchor = makeStaticBox(glm::vec3(0.0f));
+    RigidBody arm = makeDynamicBox(glm::vec3(1.0f, 0.0f, 0.0f), 1.0f, glm::vec3(0.5f));
+    const glm::vec3 twistAxis(1.0f, 0.0f, 0.0f);
+    const glm::vec3 planeAxis(0.0f, 1.0f, 0.0f);
+    ConeTwistJoint joint(anchor, arm, glm::vec3(0.5f, 0.0f, 0.0f), twistAxis, planeAxis);
+    // A modest, symmetric cone - both half-angles the same keeps this a
+    // plain circular cone, not an ellipse, so a single angle-from-rest
+    // number is enough to say whether the limit held.
+    joint.setSwingLimits(0.4f, 0.4f);
+    joint.setTwistLimits(-glm::pi<f32>(), glm::pi<f32>());
+
+    // Hammered the same way testHingeLimitSurvivesBeingHammered() hammers a
+    // hinge limit: a swing spin far larger than the cone allows, repeatedly,
+    // both directions.
+    for (u32 burst = 0; burst < 4; ++burst)
+    {
+        arm.setAngularVelocity(glm::vec3(0.0f, 0.0f, burst % 2 == 0 ? 20.0f : -20.0f));
+        for (u32 step = 0; step < 60; ++step)
+        {
+            stepWithJoint(anchor, arm, joint, glm::vec3(0.0f), 1.0f / 60.0f);
+            CHECK(finite(arm));
+        }
+        // 0.4 rad is ~23 degrees; a small margin over the limit is the
+        // solver's own softness, not the limit failing to hold - a joint
+        // that let the swing run away would land far past this, not just
+        // graze it.
+        CHECK(swungAngleFromRest(arm, twistAxis) < 0.6f);
+    }
+}
+
+void testConeTwistJointTwistHoldsAtItsLimit()
+{
+    RigidBody anchor = makeStaticBox(glm::vec3(0.0f));
+    RigidBody arm = makeDynamicBox(glm::vec3(1.0f, 0.0f, 0.0f), 1.0f, glm::vec3(0.5f));
+    const glm::vec3 twistAxis(1.0f, 0.0f, 0.0f);
+    const glm::vec3 planeAxis(0.0f, 1.0f, 0.0f);
+    ConeTwistJoint joint(anchor, arm, glm::vec3(0.5f, 0.0f, 0.0f), twistAxis, planeAxis);
+    // Swing locked (both half-angles near zero keeps the arm pointed down
+    // the twist axis), only twist free, and only up to a modest limit -
+    // isolates the twist constraint the way the swing test isolates its own.
+    joint.setSwingLimits(0.05f, 0.05f);
+    joint.setTwistLimits(-0.4f, 0.4f);
+
+    for (u32 burst = 0; burst < 4; ++burst)
+    {
+        arm.setAngularVelocity(glm::vec3(burst % 2 == 0 ? 20.0f : -20.0f, 0.0f, 0.0f));
+        for (u32 step = 0; step < 60; ++step)
+        {
+            stepWithJoint(anchor, arm, joint, glm::vec3(0.0f), 1.0f / 60.0f);
+            CHECK(finite(arm));
+        }
+    }
+
+    // Twist about the shared axis: the plane axis, carried by the arm's
+    // current orientation, measured against its own rest direction - the
+    // rotation the twist limit is actually meant to bound.
+    const glm::vec3 restPlane = planeAxis;
+    const glm::vec3 currentPlane = arm.directionToWorld(glm::vec3(0.0f, 1.0f, 0.0f));
+    const glm::vec3 twistWorld = arm.directionToWorld(twistAxis);
+    // Project both onto the plane perpendicular to the twist axis before
+    // measuring the angle between them, or any residual swing would leak
+    // into this number too.
+    const glm::vec3 restPlanar =
+        glm::normalize(restPlane - twistWorld * glm::dot(restPlane, twistWorld));
+    const glm::vec3 currentPlanar =
+        glm::normalize(currentPlane - twistWorld * glm::dot(currentPlane, twistWorld));
+    const f32 twistAngle =
+        std::acos(glm::clamp(glm::dot(restPlanar, currentPlanar), -1.0f, 1.0f));
+    // 0.4 rad limit either side, so up to ~23 degrees plus solver softness -
+    // a runaway twist would land far past this, not just graze it.
+    CHECK(twistAngle < 0.6f);
+}
+
 // ------------------------------------------------------------------ WheelJoint
 
 RigidBody makeChassis()
@@ -1435,6 +1524,8 @@ int main()
     testMouseJointForceCapCannotYankABody();
     testMouseJointSurvivesAFarTarget();
     testMouseJointGrabsASleepingBodyInAWorld();
+    testConeTwistJointSwingHoldsAtItsLimit();
+    testConeTwistJointTwistHoldsAtItsLimit();
     testWarmStartDoesNotInjectEnergy();
     testSuspensionSettlesAtRestLength();
     testSuspensionHoldsStiffSprings();

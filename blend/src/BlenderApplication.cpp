@@ -8,7 +8,6 @@
 #include "LightmapUnwrapper.h"
 #include "MeshClipper.h"
 #include "Log.h"
-#include "MaterialManager.h"
 #include "ObjExporter.h"
 #include "panels/ConsolePanel.h"
 #include "panels/HierarchyPanel.h"
@@ -543,14 +542,7 @@ bool BlenderApplication::saveAs(const std::string& path)
         Log::error("BlenderApplication: failed to save mesh '%s'", nativePath.c_str());
         return false;
     }
-
-    const std::vector<Material> sidecar = Assets().materialsForSidecar(*mMeshData);
-    const std::string materialPath = FileSystem::withoutExtension(nativePath) + ".material";
-    if (!sidecar.empty() &&
-        !MaterialManager::getSingleton().save(materialPath, sidecar))
-    {
-        Log::error("BlenderApplication: failed to save materials '%s'", materialPath.c_str());
-    }
+    // saveMesh() already wrote the .material sidecar next to it.
 
     mSettings.general().lastOpenedMesh = nativePath;
     mDirty = false;
