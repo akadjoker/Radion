@@ -35,6 +35,18 @@ void insertSortedDist(std::vector<EntityDist>& list, Agent* entity, f32 distance
 }
 } // namespace
 
+bool Agent::sRecordBehaviorContributions = false;
+
+void Agent::setRecordBehaviorContributions(bool record)
+{
+    sRecordBehaviorContributions = record;
+}
+
+bool Agent::recordBehaviorContributions()
+{
+    return sRecordBehaviorContributions;
+}
+
 Agent::Agent() : Component(Type)
 {
 }
@@ -175,9 +187,24 @@ void Agent::update(f32 deltaTime)
     mVisibleEnemies.clear();
     updateVisibility();
 
-    // Let behaviors accumulate their desired-move contributions.
-    for (AI::Behavior* behavior : mBehaviors)
-        behavior->iterate(deltaTime, *this);
+    // Let behaviors accumulate their desired-move contributions. The branch
+    // is outside the loop, not inside it: with the debug view off this is
+    // the same walk it has always been, and nothing per behavior is read,
+    // written or tested.
+    if (sRecordBehaviorContributions)
+    {
+        for (AI::Behavior* behavior : mBehaviors)
+        {
+            const glm::vec3 before = mDesiredMoveVector;
+            behavior->iterate(deltaTime, *this);
+            behavior->mLastContribution = mDesiredMoveVector - before;
+        }
+    }
+    else
+    {
+        for (AI::Behavior* behavior : mBehaviors)
+            behavior->iterate(deltaTime, *this);
+    }
 
     // Clamp the desired move to the maximum velocity change (acceleration).
     f32 velChange = glm::length(mDesiredMoveVector);
@@ -263,7 +290,13 @@ AI::Behavior* Agent::addBehavior(AI::BehaviorType type)
     if (!behavior)
         return nullptr;
     if (!adoptBehavior(behavior))
+    {
+        // Freshly built here, so nothing else can be holding it - the same
+        // reason addBehavior<T>() deletes on refusal. adoptBehavior() itself
+        // must not, since a refused behavior is normally someone else's.
+        delete behavior;
         return nullptr;
+    }
     return behavior;
 }
 
@@ -588,8 +621,17 @@ void Agent::pushOwnerPose()
     if (mSyncPosition)
         mPosition = mSyncedPosition;
     if (mSyncRotation)
-        mOrientation =
-            mSyncedRotation * glm::angleAxis(glm::pi<f32>(), glm::vec3(0.0f, 1.0f, 0.0f));
+        mOrientation = mSyncedRotation * modelToAgentRotation();
+}
+
+// The half turn that reconciles the agent's forward (+Z) with the object's
+// (-Z), plus whatever extra yaw the model itself needs. pushOwnerPose() and
+// pullAgentPose() apply it in opposite directions, so a non-zero offset stays
+// invisible to everything between them.
+glm::quat Agent::modelToAgentRotation() const
+{
+    return glm::angleAxis(glm::pi<f32>() + glm::radians(mModelYawOffset),
+                          glm::vec3(0.0f, 1.0f, 0.0f));
 }
 
 bool Agent::ownerMoved() const
@@ -612,8 +654,7 @@ void Agent::pullAgentPose()
     if (mSyncPosition)
         object->setGlobalPosition(mPosition);
     if (mSyncRotation)
-        object->setGlobalRotation(mOrientation *
-                                  glm::angleAxis(glm::pi<f32>(), glm::vec3(0.0f, 1.0f, 0.0f)));
+        object->setGlobalRotation(mOrientation * glm::inverse(modelToAgentRotation()));
     mSyncedPosition = object->globalPosition();
     mSyncedRotation = object->globalRotation();
 }

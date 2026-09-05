@@ -202,6 +202,16 @@ public:
     usize behaviorCount() const;
     AI::Behavior* behaviorAt(usize index) const;
 
+    // Arms the per-behavior capture in update(): each iterate() is bracketed
+    // by a read of mDesiredMoveVector and the difference lands in
+    // AI::Behavior::lastContribution(). Off by default and global rather
+    // than per-agent, because the one thing reading it - the editor's
+    // behavior-force view - is global too, and the alternative (an Engine
+    // flag) is not reachable from here: radion_engine links radion_scene,
+    // not the other way round.
+    static void setRecordBehaviorContributions(bool record);
+    static bool recordBehaviorContributions();
+
     void setGroupId(u32 id)
     {
         mGroupId = id;
@@ -616,6 +626,20 @@ public:
         return mSyncRotation;
     }
 
+    // Degrees around up() added to the owner's rotation on the way out, for a
+    // mesh whose own forward is not the -Z every GameObject::forward() means.
+    // A model authored facing +Z travels backwards without it; 180 turns it
+    // around. Per agent, not a global convention: the fix belongs to the
+    // asset that needs it, not to every agent in every scene.
+    void setModelYawOffset(f32 degrees)
+    {
+        mModelYawOffset = degrees;
+    }
+    f32 modelYawOffset() const
+    {
+        return mModelYawOffset;
+    }
+
 private:
     friend class GameObject;
     friend class Scene;
@@ -629,6 +653,9 @@ private:
     void pushOwnerPose();
     bool ownerMoved() const;
     void pullAgentPose();
+    glm::quat modelToAgentRotation() const;
+
+    static bool sRecordBehaviorContributions;
 
     Scene* mScene = nullptr;
     u32 mGroupId = 0;
@@ -686,6 +713,7 @@ private:
 
     bool mSyncPosition = true;
     bool mSyncRotation = true;
+    f32 mModelYawOffset = 0.0f;
     glm::vec3 mSyncedPosition = glm::vec3(0.0f);
     glm::quat mSyncedRotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
 };
