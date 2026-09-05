@@ -63,6 +63,18 @@ void GameObject::setTag(const std::string& tag)
 {
     mTag = tag;
 }
+const std::string& GameObject::prefabSource() const
+{
+    return mPrefabSource;
+}
+void GameObject::setPrefabSource(const std::string& path)
+{
+    mPrefabSource = path;
+}
+bool GameObject::isPrefabInstance() const
+{
+    return !mPrefabSource.empty();
+}
 bool GameObject::active() const
 {
     return (mFlags & GameObjectActive) != 0;

@@ -2,9 +2,11 @@
 
 #include "SceneSerializer.h"
 
+#include "Agent.h"
 #include "Animation.h"
 #include "AssetManager.h"
 #include "AudioPlayer.h"
+#include "Behavior.h"
 #include "Billboard.h"
 #include "BoneAttachment.h"
 #include "Camera.h"
@@ -25,6 +27,7 @@
 #include "MaterialSlotNames.h"
 #include "MeshRenderer.h"
 #include "NavMeshSurface.h"
+#include "ObstacleComponent.h"
 #include "Ocean.h"
 #include "ParticleEffect.h"
 #include "ParticleEmitter.h"
@@ -4685,6 +4688,392 @@ void resolveBoneAttachments(Scene& out, const std::vector<PendingBoneAttachment>
     }
 }
 
+// -------------------------------------------------------------- Agent
+
+nlohmann::json writeBehavior(const AI::Behavior& behavior)
+{
+    nlohmann::json json;
+    json["type"] = AI::BehaviorFactory::name(behavior.type());
+    json["gain"] = behavior.gain();
+
+    nlohmann::json params = nlohmann::json::object();
+    const u32 count = behavior.paramCount();
+    for (u32 i = 0; i < count; ++i)
+    {
+        const AI::BehaviorParam& info = behavior.paramInfo(i);
+        if (!info.name)
+            continue;
+        switch (info.kind)
+        {
+        case AI::BehaviorParam::Kind::Float:
+            params[info.name] = behavior.paramFloat(i);
+            break;
+        case AI::BehaviorParam::Kind::Int:
+            params[info.name] = static_cast<s32>(behavior.paramFloat(i));
+            break;
+        case AI::BehaviorParam::Kind::Bool:
+            params[info.name] = behavior.paramBool(i);
+            break;
+        case AI::BehaviorParam::Kind::Vec3:
+            params[info.name] = writeVec3(behavior.paramVec3(i));
+            break;
+        }
+    }
+    json["params"] = params;
+    return json;
+}
+
+// Parameters come back by name, not by index: a table that gains a parameter
+// in the middle would otherwise shift every later value of a saved scene into
+// the wrong field.
+void readBehavior(AI::Behavior& behavior, const nlohmann::json& json, const std::string& path,
+                  SceneLoadResult& result)
+{
+    behavior.setGain(readNumberOr(json, "gain", behavior.gain()));
+
+    const auto params = json.find("params");
+    if (params == json.end())
+        return;
+    if (!params->is_object())
+    {
+        result.addWarning(path + ".params", "expected an object, ignored");
+        return;
+    }
+
+    const u32 count = behavior.paramCount();
+    for (u32 i = 0; i < count; ++i)
+    {
+        const AI::BehaviorParam& info = behavior.paramInfo(i);
+        if (!info.name)
+            continue;
+        const auto field = params->find(info.name);
+        if (field == params->end())
+            continue;
+        const std::string fieldPath = path + ".params." + info.name;
+        switch (info.kind)
+        {
+        case AI::BehaviorParam::Kind::Float:
+        case AI::BehaviorParam::Kind::Int:
+            if (!field->is_number() || !std::isfinite(field->get<f32>()))
+                result.addWarning(fieldPath, "not a finite number, ignored");
+            else
+                behavior.setParamFloat(i, field->get<f32>());
+            break;
+        case AI::BehaviorParam::Kind::Bool:
+            if (!field->is_boolean())
+                result.addWarning(fieldPath, "not a boolean, ignored");
+            else
+                behavior.setParamBool(i, field->get<bool>());
+            break;
+        case AI::BehaviorParam::Kind::Vec3:
+        {
+            glm::vec3 value(0.0f);
+            if (!readVec3(*field, value))
+                result.addWarning(fieldPath, "expected [x, y, z] of finite numbers, ignored");
+            else
+                behavior.setParamVec3(i, value);
+            break;
+        }
+        }
+    }
+}
+
+nlohmann::json writeAgent(Agent& agent)
+{
+    nlohmann::json json;
+    json["type"] = "Agent";
+    json["version"] = 1;
+    json["active"] = agent.active();
+    json["agentType"] = agent.type();
+    json["friendMask"] = agent.friendMask();
+    json["groupId"] = agent.groupId();
+    json["senseRange"] = agent.senseRange();
+    json["maxForce"] = agent.maxForce();
+    json["maxSpeed"] = agent.maxSpeed();
+    json["desiredSpeed"] = agent.desiredSpeed();
+    json["radius"] = agent.radius();
+    json["moveScalars"] = writeVec3(
+        glm::vec3(agent.moveXScalar(), agent.moveYScalar(), agent.moveZScalar()));
+    json["health"] = agent.health();
+    json["syncPosition"] = agent.syncPosition();
+    json["syncRotation"] = agent.syncRotation();
+    json["modelYawOffset"] = agent.modelYawOffset();
+
+    nlohmann::json behaviors = nlohmann::json::array();
+    const usize count = agent.behaviorCount();
+    for (usize i = 0; i < count; ++i)
+    {
+        const AI::Behavior* behavior = agent.behaviorAt(i);
+        // A behavior outside the factory's registry (SteerBehavior wraps a
+        // C++ callable) has no name to write and no way to be rebuilt.
+        if (!behavior || behavior->type() == AI::BehaviorType::Count)
+            continue;
+        behaviors.push_back(writeBehavior(*behavior));
+    }
+    json["behaviors"] = behaviors;
+    return json;
+}
+
+void readAgent(GameObject& object, const nlohmann::json& json, const std::string& path,
+               SceneLoadResult& result)
+{
+    Agent* agent = object.addComponent<Agent>();
+    if (!agent)
+    {
+        result.addError(path, "object already has an Agent component");
+        return;
+    }
+
+    const auto agentType = json.find("agentType");
+    if (agentType != json.end() && agentType->is_number_unsigned())
+        agent->setType(agentType->get<AgentType>());
+    const auto friendMask = json.find("friendMask");
+    if (friendMask != json.end() && friendMask->is_number_unsigned())
+        agent->setFriendMask(friendMask->get<AgentType>());
+    const auto groupId = json.find("groupId");
+    if (groupId != json.end() && groupId->is_number_unsigned())
+        agent->setGroupId(groupId->get<u32>());
+
+    agent->setSenseRange(readNumberOr(json, "senseRange", agent->senseRange()));
+    agent->setMaxForce(readNumberOr(json, "maxForce", agent->maxForce()));
+    agent->setMaxSpeed(readNumberOr(json, "maxSpeed", agent->maxSpeed()));
+    agent->setDesiredSpeed(readNumberOr(json, "desiredSpeed", agent->desiredSpeed()));
+    agent->setRadius(readNumberOr(json, "radius", agent->radius()));
+    agent->setHealth(readNumberOr(json, "health", agent->health()));
+
+    glm::vec3 moveScalars(agent->moveXScalar(), agent->moveYScalar(), agent->moveZScalar());
+    const auto scalars = json.find("moveScalars");
+    if (scalars != json.end() && !readVec3(*scalars, moveScalars))
+        result.addWarning(path + ".moveScalars", "expected [x, y, z] of finite numbers, ignored");
+    agent->setMoveScalars(moveScalars.x, moveScalars.y, moveScalars.z);
+
+    agent->setSyncPosition(readBoolOr(json, "syncPosition", agent->syncPosition()));
+    agent->setSyncRotation(readBoolOr(json, "syncRotation", agent->syncRotation()));
+    agent->setModelYawOffset(readNumberOr(json, "modelYawOffset", agent->modelYawOffset()));
+
+    const auto behaviors = json.find("behaviors");
+    if (behaviors != json.end() && behaviors->is_array())
+    {
+        usize index = 0;
+        for (const nlohmann::json& entry : *behaviors)
+        {
+            const std::string entryPath = path + ".behaviors[" + std::to_string(index) + "]";
+            ++index;
+            if (!entry.is_object())
+            {
+                result.addWarning(entryPath, "expected an object, ignored");
+                continue;
+            }
+            const auto typeField = entry.find("type");
+            AI::BehaviorType type = AI::BehaviorType::Count;
+            if (typeField == entry.end() || !typeField->is_string() ||
+                !AI::BehaviorFactory::fromName(typeField->get<std::string>().c_str(), type))
+            {
+                result.addWarning(entryPath + ".type", "unknown behavior type, ignored");
+                continue;
+            }
+            AI::Behavior* behavior = agent->addBehavior(type);
+            if (!behavior)
+            {
+                result.addWarning(entryPath, "behavior could not be created, ignored");
+                continue;
+            }
+            readBehavior(*behavior, entry, entryPath, result);
+        }
+    }
+
+    const auto activeField = json.find("active");
+    if (activeField != json.end() && activeField->is_boolean() && !activeField->get<bool>())
+        agent->setActive(false);
+}
+
+// -------------------------------------------------------------- Obstacle
+
+const char* obstacleShapeName(ObstacleShape shape)
+{
+    switch (shape)
+    {
+    case ObstacleShape::Sphere:
+        return "Sphere";
+    case ObstacleShape::Plane:
+        return "Plane";
+    case ObstacleShape::Rectangle:
+        return "Rectangle";
+    case ObstacleShape::Box:
+        return "Box";
+    }
+    return "Sphere";
+}
+
+bool obstacleShapeFromName(const std::string& name, ObstacleShape& out)
+{
+    if (name == "Sphere")
+        out = ObstacleShape::Sphere;
+    else if (name == "Plane")
+        out = ObstacleShape::Plane;
+    else if (name == "Rectangle")
+        out = ObstacleShape::Rectangle;
+    else if (name == "Box")
+        out = ObstacleShape::Box;
+    else
+        return false;
+    return true;
+}
+
+const char* obstacleSeenFromName(AI::ObstacleSeenFrom seenFrom)
+{
+    switch (seenFrom)
+    {
+    case AI::ObstacleSeenFrom::Outside:
+        return "Outside";
+    case AI::ObstacleSeenFrom::Inside:
+        return "Inside";
+    case AI::ObstacleSeenFrom::Both:
+        return "Both";
+    }
+    return "Outside";
+}
+
+bool obstacleSeenFromName(const std::string& name, AI::ObstacleSeenFrom& out)
+{
+    if (name == "Outside")
+        out = AI::ObstacleSeenFrom::Outside;
+    else if (name == "Inside")
+        out = AI::ObstacleSeenFrom::Inside;
+    else if (name == "Both")
+        out = AI::ObstacleSeenFrom::Both;
+    else
+        return false;
+    return true;
+}
+
+nlohmann::json writeObstacleShape(const ObstacleShapeDesc& desc)
+{
+    nlohmann::json json;
+    json["shape"] = obstacleShapeName(desc.shape);
+    json["seenFrom"] = obstacleSeenFromName(desc.seenFrom);
+    // Every dimension is written whatever the shape, so switching shape in
+    // the inspector and switching back does not zero the other one's size.
+    json["radius"] = desc.radius;
+    json["width"] = desc.width;
+    json["height"] = desc.height;
+    json["depth"] = desc.depth;
+    json["offset"] = writeVec3(desc.offset);
+    json["rotation"] = {desc.rotation.x, desc.rotation.y, desc.rotation.z, desc.rotation.w};
+    return json;
+}
+
+nlohmann::json writeObstacle(Obstacle& obstacle)
+{
+    nlohmann::json json;
+    json["type"] = "Obstacle";
+    json["version"] = 2;
+    json["active"] = obstacle.active();
+    nlohmann::json shapes = nlohmann::json::array();
+    const u32 count = obstacle.shapeCount();
+    for (u32 i = 0; i < count; ++i)
+        shapes.push_back(writeObstacleShape(obstacle.shapeDesc(i)));
+    json["shapes"] = shapes;
+    return json;
+}
+
+// One entry of the "shapes" array, or - for a version 1 file - the component
+// object itself, whose shape fields sat at the top level.
+bool readObstacleShape(const nlohmann::json& json, const std::string& path,
+                       SceneLoadResult& result, ObstacleShapeDesc& out)
+{
+    const auto shapeField = json.find("shape");
+    if (shapeField == json.end() || !shapeField->is_string() ||
+        !obstacleShapeFromName(shapeField->get<std::string>(), out.shape))
+    {
+        result.addError(path + ".shape", "missing or not one of Sphere/Plane/Rectangle/Box");
+        return false;
+    }
+
+    out.radius = readNumberOr(json, "radius", out.radius);
+    out.width = readNumberOr(json, "width", out.width);
+    out.height = readNumberOr(json, "height", out.height);
+    out.depth = readNumberOr(json, "depth", out.depth);
+
+    const auto offsetField = json.find("offset");
+    if (offsetField != json.end() && !readVec3(*offsetField, out.offset))
+        result.addWarning(path + ".offset", "not three finite numbers, ignored");
+    const auto rotationField = json.find("rotation");
+    if (rotationField != json.end())
+    {
+        // readQuat() only rejects a degenerate quaternion, so normalize here
+        // the way GameObject::setRotation() does for the transform.
+        if (readQuat(*rotationField, out.rotation))
+            out.rotation = glm::normalize(out.rotation);
+        else
+            result.addWarning(path + ".rotation", "not four finite numbers, ignored");
+    }
+
+    const auto seenFromField = json.find("seenFrom");
+    if (seenFromField != json.end())
+    {
+        if (!seenFromField->is_string() ||
+            !obstacleSeenFromName(seenFromField->get<std::string>(), out.seenFrom))
+            result.addWarning(path + ".seenFrom", "not one of Outside/Inside/Both, ignored");
+    }
+    return true;
+}
+
+void readObstacle(GameObject& object, const nlohmann::json& json, const std::string& path,
+                  SceneLoadResult& result)
+{
+    // Version 1 wrote a single shape's fields at the top level of the
+    // component object; version 2 writes a "shapes" array. A file without
+    // "shapes" is read as one entry with no offset and no rotation, which is
+    // exactly what version 1 meant.
+    std::vector<ObstacleShapeDesc> shapes;
+    const auto shapesField = json.find("shapes");
+    if (shapesField != json.end())
+    {
+        if (!shapesField->is_array())
+        {
+            result.addError(path + ".shapes", "not an array");
+            return;
+        }
+        usize index = 0;
+        for (const nlohmann::json& entry : *shapesField)
+        {
+            const std::string entryPath = path + ".shapes[" + std::to_string(index) + "]";
+            ++index;
+            if (!entry.is_object())
+            {
+                result.addError(entryPath, "not an object");
+                continue;
+            }
+            ObstacleShapeDesc desc;
+            if (readObstacleShape(entry, entryPath, result, desc))
+                shapes.push_back(desc);
+        }
+    }
+    else
+    {
+        ObstacleShapeDesc desc;
+        if (!readObstacleShape(json, path, result, desc))
+            return;
+        shapes.push_back(desc);
+    }
+
+    Obstacle* obstacle = object.addComponent<Obstacle>();
+    if (!obstacle)
+    {
+        result.addError(path, "object already has an Obstacle component");
+        return;
+    }
+
+    obstacle->clearShapes();
+    for (const ObstacleShapeDesc& desc : shapes)
+        obstacle->addShape(desc);
+
+    const auto activeField = json.find("active");
+    if (activeField != json.end() && activeField->is_boolean() && !activeField->get<bool>())
+        obstacle->setActive(false);
+}
+
 // -------------------------------------------------------------- dispatch
 
 // Bundles what a handful of component readers need beyond their own
@@ -4794,15 +5183,12 @@ nlohmann::json writeComponents(GameObject& object)
     appendComponents<Ocean>(object, array, writeOcean);
     appendComponents<VoxelWorldComponent>(object, array, writeVoxelWorld);
     appendComponents<ZenBehaviour>(object, array, writeZenBehaviour);
+    appendComponents<Agent>(object, array, writeAgent);
+    appendComponents<Obstacle>(object, array, writeObstacle);
     // Not written: ActionRunner (no getters over its command queue - cannot
     // be read back at all, see PLANO_SERIALIZACAO_CENA.md) and a C++
     // ScriptComponent subclass other than ZenBehaviour (user extension slot,
     // no fixed shape to write).
-    //
-    // Not written YET, and each one loses real authored work every save:
-    // Agent and Obstacle (docs/AI_AGENT_PLAN.md, Fase 6 - an Agent's
-    // behavior list writes itself from the BehaviorParam tables, so this is
-    // no longer blocked on anything).
     return array;
 }
 
@@ -4917,6 +5303,10 @@ void readComponent(GameObject& object, const nlohmann::json& json, const std::st
         readWaypoints(object, json, path, result);
     else if (type == "NavMeshSurface")
         readNavMeshSurface(object, json, path, result);
+    else if (type == "Agent")
+        readAgent(object, json, path, result);
+    else if (type == "Obstacle")
+        readObstacle(object, json, path, result);
     else if (type == "ParticleEffect")
         readParticleEffect(object, json, path, result);
     else if (type == "ParticleEmitter")
@@ -4944,6 +5334,7 @@ struct ParsedObject
     u64 parentId = 0;
     std::string name;
     std::string tag;
+    std::string prefabSource;
     bool active = true;
     bool visible = true;
     bool isStatic = false;
@@ -5008,6 +5399,13 @@ void parseObjects(const nlohmann::json& objectsJson, std::vector<ParsedObject>& 
         const auto tagField = entry.find("tag");
         if (tagField != entry.end() && tagField->is_string())
             object.tag = tagField->get<std::string>();
+
+        // Absent on every scene written before prefab links existed, and on
+        // every object that is not an instance root - not a diagnostic, just
+        // an ordinary object.
+        const auto prefabField = entry.find("prefab");
+        if (prefabField != entry.end() && prefabField->is_string())
+            object.prefabSource = prefabField->get<std::string>();
 
         const auto flagsField = entry.find("flags");
         if (flagsField != entry.end() && flagsField->is_object())
@@ -5149,6 +5547,7 @@ bool createObjects(Scene& out, const std::vector<ParsedObject>& parsed,
             return false;
         }
         created->setTag(object.tag);
+        created->setPrefabSource(object.prefabSource);
         created->setActive(object.active);
         created->setVisible(object.visible);
         created->setStatic(object.isStatic);
@@ -5207,6 +5606,10 @@ nlohmann::json writeObject(GameObject& object, GameObject& root)
         object.parent() == &root ? nlohmann::json(nullptr) : nlohmann::json(object.parent()->id());
     json["name"] = object.name();
     json["tag"] = object.tag();
+    // Only instance roots carry it, so writing it unconditionally would put
+    // an empty string on every object in the file for nothing.
+    if (object.isPrefabInstance())
+        json["prefab"] = object.prefabSource();
 
     nlohmann::json flags;
     flags["active"] = object.active();

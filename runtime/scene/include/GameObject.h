@@ -63,6 +63,16 @@ public:
     const std::string& tag() const;
     void setTag(const std::string& tag);
 
+    // Search-path-relative name of the prefab this object was instantiated
+    // from, empty on an ordinary object. Only the root of an instantiated
+    // subtree carries it - the descendants are reached through it, and
+    // stamping every one of them would make a nested instance ambiguous.
+    // Kept as the same relative string every other asset reference uses so a
+    // scene stays portable between machines.
+    const std::string& prefabSource() const;
+    void setPrefabSource(const std::string& path);
+    bool isPrefabInstance() const;
+
     bool active() const;
     void setActive(bool active);
     bool visible() const;
@@ -292,6 +302,7 @@ private:
 
     std::string mName;
     std::string mTag;
+    std::string mPrefabSource;
     u64 mId = 0;
     u32 mFlags = GameObjectActive | GameObjectVisible;
     u32 mDebugFlags = DebugNone;
