@@ -50,6 +50,11 @@ public:
 
     bool viewportGrid = true;
     bool viewportSnap = false;
+    // Off (the default) frames the selected mesh with its world bounding
+    // box, one box of lines. On draws the silhouette outline instead, which
+    // redraws the whole mesh twice through DebugDraw3D and on a level-sized
+    // import costs more than the scene itself.
+    bool viewportSelectionOutline = false;
     int viewportTool = 0;
     int viewportNavigationTool = 0;
     glm::vec3 cursor3D = glm::vec3(0.0f);
@@ -63,6 +68,9 @@ public:
     bool showPhysicsContacts = false;
     bool showPhysicsJoints = false;
     bool showAIObstacles = false;
+    bool showAIContainment = false;
+    bool showAIAgents = false;
+    bool showAIBehaviorForces = false;
 
     // Editor Viewport quality only. These never alter the scene or the Game
     // view; they remove expensive preview passes while authoring.

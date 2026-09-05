@@ -2,9 +2,12 @@
 
 #include "panels/InspectorPanel.h"
 
+#include "Agent.h"
 #include "Animation.h"
 #include "AssetManager.h"
 #include "AudioPlayer.h"
+#include "Behavior.h"
+#include "BehaviorFactory.h"
 #include "Billboard.h"
 #include "BoneAttachment.h"
 #include "Camera.h"
@@ -19,7 +22,9 @@
 #include "Landscape.h"
 #include "Log.h"
 #include "MeshRenderer.h"
+#include "NavMeshBehavior.h"
 #include "Ocean.h"
+#include "PathfindBehavior.h"
 #include "ParticleEffect.h"
 #include "ParticleEmitter.h"
 #include "ReflectionProbe.h"
@@ -27,6 +32,7 @@
 #include "Scene.h"
 #include "Skeleton.h"
 #include "NavMeshSurface.h"
+#include "ObstacleComponent.h"
 #include "Octree.h"
 #include "dynamics/JointMatch.h"
 #include "dynamics/RigidBody.h"
@@ -73,6 +79,34 @@ Material defaultPrimitiveMaterial()
     return material;
 }
 
+// What a routing behavior is missing, or null when it has a source to route
+// over. Both behaviors take an explicit source if given one and otherwise
+// read the scene's, and both return silently when neither exists - which
+// from the outside is indistinguishable from a behavior that simply does
+// nothing, so the reason is spelled out here rather than in a log line.
+const char* routingBehaviorWarning(const AI::Behavior& behavior, const Scene& scene)
+{
+    if (behavior.type() == AI::BehaviorType::NavMesh)
+    {
+        const AI::NavMeshBehavior& navMeshBehavior =
+            static_cast<const AI::NavMeshBehavior&>(behavior);
+        if (navMeshBehavior.navMesh() || scene.navMesh())
+            return nullptr;
+        return "No baked NavMeshSurface in the scene - this behavior does nothing. Add a "
+               "NavMeshSurface to the level mesh and bake it.";
+    }
+    if (behavior.type() == AI::BehaviorType::Pathfind)
+    {
+        const AI::PathfindBehavior& pathfindBehavior =
+            static_cast<const AI::PathfindBehavior&>(behavior);
+        if (pathfindBehavior.settings().waypointNetwork || scene.waypointNetwork())
+            return nullptr;
+        return "No Waypoints component with any points in the scene - this behavior does "
+               "nothing. Add one and drop a few linked points.";
+    }
+    return nullptr;
+}
+
 // The extension after the last '.', lower-cased - empty for an extension-less
 // path.
 std::string lowerExtension(const std::string& file)
@@ -116,25 +150,45 @@ std::string ensureSkeletonFile(const std::string& file, Skeleton& skeleton)
     return std::string();
 }
 
-// Same idea for one clip, against the skeleton ensureSkeletonFile() already
-// resolved - a .fbx clip's bone tracks are indices into that skeleton, so it
-// has to exist first.
-std::string ensureAnimationFile(const std::string& file, const Skeleton& skeleton)
+// Same idea for a source file's clips, against the skeleton
+// ensureSkeletonFile() already resolved - a .fbx clip's bone tracks are
+// indices into that skeleton, so it has to exist first. One source file can
+// hold several clips (a .glb commonly does), so this appends a .ranim path
+// per clip and returns false only if none of them made it to disk.
+bool ensureAnimationFiles(const std::string& file, const Skeleton& skeleton,
+                          std::vector<std::string>& out)
 {
     if (lowerExtension(file) == "ranim")
-        return file;
-    AnimationClip clip;
-    if (!Assets().importAnimation(file, skeleton, clip))
-        return std::string();
+    {
+        out.push_back(file);
+        return true;
+    }
+    std::vector<AnimationClip> clips;
+    if (!Assets().importAnimations(file, skeleton, clips))
+        return false;
     const std::string resolved = FileSystem::getSingleton().resolve(file);
     const std::string base = resolved.empty() ? file : resolved;
     const usize dot = base.find_last_of('.');
-    const std::string out = (dot == std::string::npos ? base : base.substr(0, dot)) + ".ranim";
-    if (RadionSkeletonIO::saveAnimation(out, skeleton, clip))
-        return out;
-    Log::error("InspectorPanel: animation read from '%s' fine, but could not cache it to '%s'",
-              file.c_str(), out.c_str());
-    return std::string();
+    const std::string stem = dot == std::string::npos ? base : base.substr(0, dot);
+    bool wroteAny = false;
+    for (const AnimationClip& clip : clips)
+    {
+        // One clip keeps the plain sibling name every other format writes;
+        // several would collide under it, so each takes its own clip's name.
+        const std::string path =
+            clips.size() == 1 ? stem + ".ranim"
+                              : stem + "_" + FileSystem::sanitizeName(clip.name()) + ".ranim";
+        if (!RadionSkeletonIO::saveAnimation(path, skeleton, clip))
+        {
+            Log::error("InspectorPanel: clip '%s' read from '%s' fine, but could not cache it "
+                       "to '%s'",
+                       clip.name().c_str(), file.c_str(), path.c_str());
+            continue;
+        }
+        out.push_back(path);
+        wroteAny = true;
+    }
+    return wroteAny;
 }
 
 // The "Create" button's whole job: get every file to the format loadFromFiles()
@@ -161,8 +215,7 @@ bool createAnimator(GameObject& object, const std::string& skeletonFile,
     animationPaths.reserve(clipFiles.size());
     for (const std::string& clipFile : clipFiles)
     {
-        const std::string animationPath = ensureAnimationFile(clipFile, skeleton);
-        if (animationPath.empty())
+        if (!ensureAnimationFiles(clipFile, skeleton, animationPaths))
         {
             error = "Could not prepare an animation from '" + clipFile +
                    "' - either it has no animation stack matching the skeleton above, or it "
@@ -171,7 +224,6 @@ bool createAnimator(GameObject& object, const std::string& skeletonFile,
             Log::error("InspectorPanel: %s", error.c_str());
             return false;
         }
-        animationPaths.push_back(animationPath);
     }
     const AnimationSetHandle handle = Animations().loadFromFiles(skeletonPath, animationPaths);
     if (!handle.valid())
@@ -345,39 +397,6 @@ bool drawMouseButtonCombo(const char* label, MouseButton& current)
         }
         ImGui::EndCombo();
     }
-    return changed;
-}
-
-// Target slot shared by Orbit and Maya - both orbit a GameObject (falling
-// back to a fixed world-space point when none is set). Returns true if the
-// target changed.
-bool drawOrbitTargetSlot(EditorApplication& app, GameObject*& target, glm::vec3& targetPoint)
-{
-    bool changed = false;
-    ImGui::TextUnformatted("Target");
-    ImGui::SameLine();
-    ImGui::Button(target ? target->name().c_str() : "(drag an object here, or set a point below)",
-                 ImVec2(-FLT_MIN, 0.0f));
-    if (ImGui::BeginDragDropTarget())
-    {
-        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kGameObjectDragPayload))
-        {
-            const u64 id = *static_cast<const u64*>(payload->Data);
-            if (GameObject* dragged = app.scene().findGameObject(id))
-            {
-                target = dragged;
-                changed = true;
-            }
-        }
-        ImGui::EndDragDropTarget();
-    }
-    if (target && ImGui::Button("Clear Target"))
-    {
-        target = nullptr;
-        changed = true;
-    }
-    if (!target && ImGui::DragFloat3("Target Point", &targetPoint.x, 0.05f))
-        changed = true;
     return changed;
 }
 
@@ -556,9 +575,108 @@ InspectorPanel::~InspectorPanel()
     mTreePreview.destroy();
 }
 
+GameObject* InspectorPanel::drawObjectReferenceSlot(const char* label, const void* requesterKey,
+                                                    GameObject* current, const char* emptyHint,
+                                                    bool& cleared)
+{
+    cleared = false;
+    GameObject* offered = nullptr;
+
+    // The component's own address: unique among the fields on screen and the
+    // same value every frame, unlike the ImGui id stack, which shifts with
+    // the tree nodes and indents wrapped around the field.
+    const u64 requesterId = static_cast<u64>(reinterpret_cast<uintptr_t>(requesterKey));
+    ObjectPickRequest& pick = app().objectPick();
+    const bool picking = pick.armedFor(requesterId);
+
+    if (const u64 pickedId = pick.takeResult(requesterId))
+        offered = app().scene().findGameObject(pickedId);
+
+    ImGui::PushID(requesterKey);
+    ImGui::TextUnformatted(label);
+    ImGui::SameLine();
+
+    const f32 buttonHeight = ImGui::GetFrameHeight();
+    const f32 spacing = ImGui::GetStyle().ItemSpacing.x;
+    const f32 nameWidth = ImGui::GetContentRegionAvail().x - buttonHeight - spacing;
+    ImGui::Button(picking ? "Click an object in Hierarchy..."
+                          : (current ? current->name().c_str() : emptyHint),
+                 ImVec2(nameWidth > 0.0f ? nameWidth : -FLT_MIN, 0.0f));
+    if (ImGui::BeginDragDropTarget())
+    {
+        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kGameObjectDragPayload))
+        {
+            const u64 id = *static_cast<const u64*>(payload->Data);
+            if (GameObject* dragged = app().scene().findGameObject(id))
+                offered = dragged;
+        }
+        ImGui::EndDragDropTarget();
+    }
+    if (ImGui::IsItemHovered() && !picking)
+        ImGui::SetTooltip("Drag an object from the Hierarchy, or use the eyedropper to click "
+                         "one there.");
+
+    ImGui::SameLine();
+    if (picking)
+        ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+    if (ImGui::Button(ICON_MDI_EYEDROPPER, ImVec2(buttonHeight, buttonHeight)))
+    {
+        if (picking)
+            pick.cancel();
+        else if (GameObject* owner = app().selection().resolve(app().scene()))
+            pick.arm(requesterId, owner->id(), label);
+    }
+    if (picking)
+        ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip(picking ? "Cancel picking (Escape also cancels)."
+                                  : "Pick: the next object clicked in the Hierarchy fills this "
+                                    "field, without changing the selection.");
+
+    if (current && ImGui::Button("Clear"))
+        cleared = true;
+
+    ImGui::PopID();
+    return offered;
+}
+
+bool InspectorPanel::drawOrbitTargetSlot(const void* requesterKey, GameObject*& target,
+                                         glm::vec3& targetPoint)
+{
+    bool changed = false;
+    bool cleared = false;
+    GameObject* offered = drawObjectReferenceSlot("Target", requesterKey, target,
+                                                  "(drag or pick an object, or set a point below)",
+                                                  cleared);
+    // Undo covers the discrete set/clear only: the point drag below fires
+    // every frame the mouse moves and would bury the stack in one gesture.
+    if (offered)
+    {
+        app().recordUndo();
+        target = offered;
+        changed = true;
+    }
+    if (cleared)
+    {
+        app().recordUndo();
+        target = nullptr;
+        changed = true;
+    }
+    if (!target && ImGui::DragFloat3("Target Point", &targetPoint.x, 0.05f))
+        changed = true;
+    return changed;
+}
+
 void InspectorPanel::onImGui()
 {
+    runPendingPrefabAction();
     GameObject* object = app().selection().resolve(app().scene());
+    // A pick belongs to a field that is on screen: the moment the inspector
+    // shows something else the field is gone, and a request nobody can see
+    // would silently eat the next Hierarchy click.
+    app().objectPick().validate(object ? object->id() : 0);
+    if (app().objectPick().armed() && ImGui::IsKeyPressed(ImGuiKey_Escape))
+        app().objectPick().cancel();
     if (!object)
     {
         ImGui::TextDisabled("No object selected");
@@ -571,8 +689,84 @@ void InspectorPanel::onImGui()
     drawComponentList(*object);
 }
 
+void InspectorPanel::runPendingPrefabAction()
+{
+    const PrefabAction action = mPendingPrefabAction;
+    const u64 id = mPendingPrefabObject;
+    mPendingPrefabAction = PrefabAction::None;
+    mPendingPrefabObject = 0;
+    if (action == PrefabAction::None || id == 0)
+        return;
+
+    GameObject* object = app().scene().findGameObject(id);
+    if (!object)
+    {
+        app().toasts().error("The object no longer exists");
+        return;
+    }
+
+    switch (action)
+    {
+    case PrefabAction::Apply:
+        app().applyToPrefab(*object);
+        break;
+    case PrefabAction::Revert:
+        app().revertToPrefab(*object);
+        break;
+    case PrefabAction::Break:
+        app().breakPrefabLink(*object);
+        break;
+    case PrefabAction::None:
+        break;
+    }
+}
+
+void InspectorPanel::drawPrefabLink(GameObject& object)
+{
+    if (!object.isPrefabInstance())
+        return;
+
+    const std::string& source = object.prefabSource();
+    ImGui::TextDisabled(ICON_MDI_PACKAGE_VARIANT_CLOSED " Prefab");
+    ImGui::SameLine();
+    ImGui::TextUnformatted(FileSystem::fileName(source).c_str());
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("This object is an instance of %s.\n\nIts components and children come "
+                          "from that file; its position, rotation and scale are its own.",
+                          source.c_str());
+
+    if (ImGui::Button(ICON_MDI_PACKAGE_UP " Apply to Prefab"))
+    {
+        mPendingPrefabAction = PrefabAction::Apply;
+        mPendingPrefabObject = object.id();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", EditorApplication::applyToPrefabTooltip());
+
+    ImGui::SameLine();
+    if (ImGui::Button(ICON_MDI_PACKAGE_DOWN " Revert"))
+    {
+        mPendingPrefabAction = PrefabAction::Revert;
+        mPendingPrefabObject = object.id();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", EditorApplication::revertToPrefabTooltip());
+
+    ImGui::SameLine();
+    if (ImGui::Button(ICON_MDI_LINK_OFF " Break Link"))
+    {
+        mPendingPrefabAction = PrefabAction::Break;
+        mPendingPrefabObject = object.id();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", EditorApplication::breakPrefabLinkTooltip());
+
+    ImGui::Separator();
+}
+
 void InspectorPanel::drawHeader(GameObject& object)
 {
+    drawPrefabLink(object);
     ImGui::TextDisabled("ID: %llu", static_cast<unsigned long long>(object.id()));
 
     bool active = object.active();
@@ -749,6 +943,11 @@ void InspectorPanel::drawComponentList(GameObject& object)
     drawComponentInstances<NavMeshSurface>(object, app(), toRemove, "NavMeshSurface",
                                            [this, &object](NavMeshSurface& component)
                                            { drawNavMeshSurfaceComponent(object, component); });
+    drawComponentInstances<Agent>(object, app(), toRemove, "Agent",
+                                  [this](Agent& component) { drawAgentComponent(component); });
+    drawComponentInstances<Obstacle>(object, app(), toRemove, "Obstacle",
+                                     [this](Obstacle& component)
+                                     { drawObstacleComponent(component); });
     drawComponentInstances<SelfDestroy>(object, app(), toRemove, "SelfDestroy",
                                         [this, &object](SelfDestroy& component)
                                         { drawSelfDestroyComponent(object, component); });
@@ -1825,26 +2024,24 @@ void InspectorPanel::drawRoadComponent(GameObject& object, Road& road)
     if (ImGui::DragFloat("Surface offset", &value, 0.001f, -100.0f, 100.0f)) { road.setSurfaceOffset(value); changed = true; }
     bool conform = road.conformTerrain();
     if (ImGui::Checkbox("Conform terrain", &conform)) { road.setConformTerrain(conform); changed = true; }
-    ImGui::Text("Terrain: %s", road.terrain() && road.terrain()->owner()
-                                  ? road.terrain()->owner()->name().c_str() : "(none)");
-    ImGui::Button("Drop terrain object here", ImVec2(-FLT_MIN, 0.0f));
-    if (ImGui::BeginDragDropTarget())
+    bool clearedTerrain = false;
+    GameObject* terrainOwner = road.terrain() ? road.terrain()->owner() : nullptr;
+    GameObject* offeredTerrain = drawObjectReferenceSlot("Terrain", &road, terrainOwner,
+                                                         "(drag or pick a Terrain object)",
+                                                         clearedTerrain);
+    if (offeredTerrain)
     {
-        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kGameObjectDragPayload))
+        if (Terrain* terrain = offeredTerrain->getComponent<Terrain>())
         {
-            const u64 id = *static_cast<const u64*>(payload->Data);
-            GameObject* terrainObject = app().scene().findGameObject(id);
-            Terrain* terrain = terrainObject ? terrainObject->getComponent<Terrain>() : nullptr;
-            if (terrain)
-            {
-                app().recordUndo();
-                road.setTerrain(terrain);
-                changed = true;
-            }
+            app().recordUndo();
+            road.setTerrain(terrain);
+            changed = true;
         }
-        ImGui::EndDragDropTarget();
+        else
+            Log::warning("InspectorPanel: '%s' has no Terrain component",
+                        offeredTerrain->name().c_str());
     }
-    if (ImGui::Button("Clear terrain"))
+    if (clearedTerrain)
     {
         app().recordUndo();
         road.setTerrain(nullptr);
@@ -1859,20 +2056,18 @@ void InspectorPanel::drawRoadComponent(GameObject& object, Road& road)
         ImGui::TreePop();
     }
     ImGui::Text("Points: %u", static_cast<u32>(road.pointCount()));
-    ImGui::Button("Drop point object here", ImVec2(-FLT_MIN, 0.0f));
-    if (ImGui::BeginDragDropTarget())
+    // Appends rather than replaces, so it shows no current value and has
+    // nothing to clear - the list below is what the user edits. The key is
+    // offset off the component so it cannot collide with the terrain slot's.
+    bool clearedPoint = false;
+    GameObject* offeredPoint =
+        drawObjectReferenceSlot("Add point", reinterpret_cast<const u8*>(&road) + 1, nullptr,
+                               "(drag or pick an object to append)", clearedPoint);
+    if (offeredPoint && offeredPoint != &object)
     {
-        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kGameObjectDragPayload))
-        {
-            const u64 id = *static_cast<const u64*>(payload->Data);
-            GameObject* point = app().scene().findGameObject(id);
-            if (point && point != &object)
-            {
-                app().recordUndo();
-                if (road.addPoint(point)) changed = true;
-            }
-        }
-        ImGui::EndDragDropTarget();
+        app().recordUndo();
+        if (road.addPoint(offeredPoint))
+            changed = true;
     }
     s32 moveFrom = -1;
     s32 moveTo = -1;
@@ -2733,8 +2928,11 @@ void InspectorPanel::drawAnimatorComponent(Animator& animator)
                     Animations().skeletonSourceFile(animator.animationSet());
                 std::vector<std::string> clips =
                     Animations().animationSourceFiles(animator.animationSet());
-                const std::string clipPath = ensureAnimationFile(dropped, *skeleton);
-                if (clipPath.empty())
+                // One dropped file can hold several clips - a .glb usually
+                // does - so each of them joins the set, minus the ones this
+                // Animator already carries.
+                std::vector<std::string> droppedPaths;
+                if (!ensureAnimationFiles(dropped, *skeleton, droppedPaths))
                 {
                     Log::error("InspectorPanel: could not read a clip from '%s' against this "
                                "skeleton",
@@ -2742,8 +2940,6 @@ void InspectorPanel::drawAnimatorComponent(Animator& animator)
                     app().toasts().error("Could not read a clip from " +
                                          FileSystem::fileName(dropped));
                 }
-                else if (std::find(clips.begin(), clips.end(), clipPath) != clips.end())
-                    app().toasts().info(FileSystem::fileName(clipPath) + " is already bound");
                 else if (skeletonPath.empty())
                 {
                     Log::error("InspectorPanel: this Animator's set has no source files - it was "
@@ -2753,21 +2949,39 @@ void InspectorPanel::drawAnimatorComponent(Animator& animator)
                 }
                 else
                 {
-                    clips.push_back(clipPath);
-                    const AnimationSetHandle handle =
-                        Animations().loadFromFiles(skeletonPath, clips);
-                    if (handle.valid())
+                    usize added = 0;
+                    std::string lastAdded;
+                    for (const std::string& clipPath : droppedPaths)
                     {
-                        animator.bind(handle);
-                        app().markDirty();
-                        app().toasts().success("Added clip " + FileSystem::fileName(clipPath));
+                        if (std::find(clips.begin(), clips.end(), clipPath) != clips.end())
+                            continue;
+                        clips.push_back(clipPath);
+                        lastAdded = clipPath;
+                        ++added;
                     }
+                    if (added == 0)
+                        app().toasts().info(FileSystem::fileName(dropped) +
+                                            " is already bound");
                     else
                     {
-                        Log::error("InspectorPanel: loadFromFiles() failed adding '%s'",
-                                   clipPath.c_str());
-                        app().toasts().error("Could not rebind with " +
-                                             FileSystem::fileName(clipPath));
+                        const AnimationSetHandle handle =
+                            Animations().loadFromFiles(skeletonPath, clips);
+                        if (handle.valid())
+                        {
+                            animator.bind(handle);
+                            app().markDirty();
+                            app().toasts().success(
+                                added == 1 ? "Added clip " + FileSystem::fileName(lastAdded)
+                                           : "Added " + std::to_string(added) + " clips from " +
+                                                 FileSystem::fileName(dropped));
+                        }
+                        else
+                        {
+                            Log::error("InspectorPanel: loadFromFiles() failed adding '%s'",
+                                       dropped.c_str());
+                            app().toasts().error("Could not rebind with " +
+                                                 FileSystem::fileName(dropped));
+                        }
                     }
                 }
             }
@@ -3082,51 +3296,60 @@ void InspectorPanel::drawParticleEffectComponent(ParticleEffect& effect)
 void InspectorPanel::drawAddComponentSection(GameObject& object)
 {
     // A menu, not a single button, on purpose - HierarchyPanel's own Create
-    // menu (drawCreateMenu()) is the model: this list only grows as more
-    // component kinds pick up an "attach to an object that already exists"
-    // path, same as that one grew its own categories over time. Only a
-    // component simple enough to need nothing beyond addComponent<T>() (or
-    // a fixed one-time setup call, ReflectionProbe's create()) belongs here
-    // directly; anything that needs geometry/data building at creation time
-    // (Terrain, Road, ParticleEffect, ...) stays Hierarchy-only until it
-    // grows its own "add to existing object" setup to mirror here.
+    // menu (drawCreateMenu()) is the model, categories included: this list
+    // only grows as more component kinds pick up an "attach to an object
+    // that already exists" path. Only a component simple enough to need
+    // nothing beyond addComponent<T>() (or a fixed one-time setup call,
+    // ReflectionProbe's create()) belongs here directly; anything that needs
+    // geometry/data building at creation time (Terrain, Road,
+    // ParticleEffect, ...) stays Hierarchy-only until it grows its own "add
+    // to existing object" setup to mirror here.
+    //
+    // A component whose prerequisites are missing is disabled rather than
+    // hidden - a greyed entry says what to add first, an absent one reads as
+    // a component the engine does not have.
     if (ImGui::Button(ICON_MDI_PLUS " Add Component"))
         ImGui::OpenPopup("AddComponentMenu");
 
     if (ImGui::BeginPopup("AddComponentMenu"))
     {
-        if (ImGui::MenuItem("Camera"))
+        if (ImGui::BeginMenu("Camera"))
         {
-            object.addComponent<Camera>();
-            app().markDirty();
-        }
-        if (object.getComponent<Camera>() && ImGui::BeginMenu("Camera Controller"))
-        {
-        if (ImGui::MenuItem("FreeFly"))
+            if (ImGui::MenuItem("Camera"))
+            {
+                object.addComponent<Camera>();
+                app().markDirty();
+            }
+            // The controllers drive a Camera on the same object, so they are
+            // only offered once there is one to drive.
+            ImGui::BeginDisabled(!object.getComponent<Camera>());
+            ImGui::SeparatorText("Controller");
+            if (ImGui::MenuItem("FreeFly"))
             {
                 object.addComponent<FreeFly>();
                 app().markDirty();
             }
-        if (ImGui::MenuItem("FPS"))
+            if (ImGui::MenuItem("FPS"))
             {
                 object.addComponent<FPS>();
                 app().markDirty();
             }
-        if (ImGui::MenuItem("Orbit"))
+            if (ImGui::MenuItem("Orbit"))
             {
                 object.addComponent<Orbit>();
                 app().markDirty();
             }
-        if (ImGui::MenuItem("Maya"))
+            if (ImGui::MenuItem("Maya"))
             {
                 object.addComponent<Maya>();
                 app().markDirty();
             }
-        if (ImGui::MenuItem("ThirdPerson"))
+            if (ImGui::MenuItem("ThirdPerson"))
             {
                 object.addComponent<ThirdPerson>();
                 app().markDirty();
             }
+            ImGui::EndDisabled();
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("Light"))
@@ -3156,95 +3379,131 @@ void InspectorPanel::drawAddComponentSection(GameObject& object)
                 app().markDirty();
             ImGui::EndMenu();
         }
-        if (ImGui::MenuItem("Text3D"))
+        if (ImGui::BeginMenu("Rendering"))
         {
-            object.addComponent<Text3D>();
-            app().markDirty();
+            if (ImGui::MenuItem("Text3D"))
+            {
+                object.addComponent<Text3D>();
+                app().markDirty();
+            }
+            if (ImGui::MenuItem("Billboard"))
+            {
+                object.addComponent<Billboard>();
+                app().markDirty();
+            }
+            if (ImGui::MenuItem("Reflection Probe"))
+            {
+                // Same one-time setup HierarchyPanel's createReflectionProbeObject()
+                // gives a freshly created one - addComponent<T>() alone leaves this
+                // one inert (no cubemap yet), unlike everything else in this menu.
+                ReflectionProbe* probeComponent = object.addComponent<ReflectionProbe>();
+                probeComponent->create(128);
+                EnvironmentProbe& env = probeComponent->probe();
+                env.extents = glm::vec3(0.0f);
+                env.influenceRadius = 5.0f;
+                env.content = EnvironmentProbe::Content::SkyAndWorld;
+                env.refresh = EnvironmentProbe::Refresh::Automatic;
+                env.invalidate();
+                app().markDirty();
+            }
+            // Hair grows from an existing mesh's surface, and one head of it
+            // is all an object can carry.
+            ImGui::BeginDisabled(object.getComponent<Hair>() || !object.getComponent<MeshRenderer>());
+            if (ImGui::MenuItem("Hair"))
+            {
+                Hair* hair = object.addComponent<Hair>();
+                hair->generate();
+                app().markDirty();
+            }
+            ImGui::EndDisabled();
+            ImGui::EndMenu();
         }
-        if (ImGui::MenuItem("Billboard"))
+        if (ImGui::BeginMenu("Physics"))
         {
-            object.addComponent<Billboard>();
-            app().markDirty();
+            if (ImGui::MenuItem("Collider"))
+            {
+                object.addComponent<Collider>();
+                app().markDirty();
+            }
+            if (ImGui::MenuItem("RigidBody"))
+            {
+                object.addComponent<Physics::RigidBody>();
+                app().markDirty();
+            }
+            if (ImGui::MenuItem("Joint"))
+            {
+                object.addComponent<Physics::HingeJoint>();
+                app().markDirty();
+            }
+            ImGui::EndMenu();
         }
-        if (ImGui::MenuItem("Waypoints"))
+        if (ImGui::BeginMenu("AI"))
         {
-            app().recordUndo();
-            object.addComponent<Waypoints>();
-            app().markDirty();
+            if (ImGui::MenuItem("Agent"))
+            {
+                app().recordUndo();
+                object.addComponent<Agent>();
+                app().markDirty();
+            }
+            if (ImGui::MenuItem("Obstacle"))
+            {
+                app().recordUndo();
+                object.addComponent<Obstacle>();
+                app().markDirty();
+            }
+            if (ImGui::MenuItem("Waypoints"))
+            {
+                app().recordUndo();
+                object.addComponent<Waypoints>();
+                app().markDirty();
+            }
+            if (ImGui::MenuItem("NavMeshSurface"))
+            {
+                app().recordUndo();
+                object.addComponent<NavMeshSurface>();
+                app().markDirty();
+            }
+            ImGui::EndMenu();
         }
-        if (ImGui::MenuItem("NavMeshSurface"))
+        if (ImGui::BeginMenu("World"))
         {
-            app().recordUndo();
-            object.addComponent<NavMeshSurface>();
-            app().markDirty();
+            if (ImGui::MenuItem("Voxel World"))
+            {
+                app().recordUndo();
+                object.addComponent<VoxelWorldComponent>();
+                app().markDirty();
+            }
+            if (ImGui::MenuItem("TiledTerrain"))
+            {
+                app().recordUndo();
+                object.addComponent<TiledTerrain>();
+                app().markDirty();
+            }
+            ImGui::EndMenu();
         }
-        if (ImGui::MenuItem("SelfDestroy"))
+        if (ImGui::BeginMenu("Scripting"))
         {
-            object.addComponent<SelfDestroy>();
-            app().markDirty();
+            if (ImGui::MenuItem("Zen Behaviour"))
+            {
+                object.addComponent<ZenBehaviour>();
+                app().markDirty();
+            }
+            if (ImGui::MenuItem("SelfDestroy"))
+            {
+                object.addComponent<SelfDestroy>();
+                app().markDirty();
+            }
+            ImGui::EndMenu();
         }
-        if (ImGui::MenuItem("Collider"))
-        {
-            object.addComponent<Collider>();
-            app().markDirty();
-        }
-        if (ImGui::MenuItem("RigidBody"))
-        {
-            object.addComponent<Physics::RigidBody>();
-            app().markDirty();
-        }
-        if (ImGui::MenuItem("Joint"))
-        {
-            object.addComponent<Physics::HingeJoint>();
-            app().markDirty();
-        }
-        if (ImGui::MenuItem("AudioPlayer"))
+        ImGui::Separator();
+        if (ImGui::MenuItem("Audio Player"))
         {
             object.addComponent<AudioPlayer>();
-            app().markDirty();
-        }
-        if (ImGui::MenuItem("Zen Behaviour"))
-        {
-            object.addComponent<ZenBehaviour>();
             app().markDirty();
         }
         if (ImGui::MenuItem("Bone Attachment"))
         {
             object.addComponent<BoneAttachment>();
-            app().markDirty();
-        }
-        if (!object.getComponent<Hair>() && object.getComponent<MeshRenderer>() &&
-            ImGui::MenuItem("Hair"))
-        {
-            Hair* hair = object.addComponent<Hair>();
-            hair->generate();
-            app().markDirty();
-        }
-        if (ImGui::MenuItem("Reflection Probe"))
-        {
-            // Same one-time setup HierarchyPanel's createReflectionProbeObject()
-            // gives a freshly created one - addComponent<T>() alone leaves this
-            // one inert (no cubemap yet), unlike everything else in this menu.
-            ReflectionProbe* probeComponent = object.addComponent<ReflectionProbe>();
-            probeComponent->create(128);
-            EnvironmentProbe& env = probeComponent->probe();
-            env.extents = glm::vec3(0.0f);
-            env.influenceRadius = 5.0f;
-            env.content = EnvironmentProbe::Content::SkyAndWorld;
-            env.refresh = EnvironmentProbe::Refresh::Automatic;
-            env.invalidate();
-            app().markDirty();
-        }
-        if (ImGui::MenuItem("Voxel World"))
-        {
-            app().recordUndo();
-            object.addComponent<VoxelWorldComponent>();
-            app().markDirty();
-        }
-        if (ImGui::MenuItem("TiledTerrain"))
-        {
-            app().recordUndo();
-            object.addComponent<TiledTerrain>();
             app().markDirty();
         }
         if (ImGui::MenuItem("Animator..."))
@@ -3979,31 +4238,31 @@ void InspectorPanel::drawBoneAttachmentComponent(BoneAttachment& attachment)
     GameObject* animatorOwner = animator ? animator->owner() : nullptr;
     ImGui::TextUnformatted("Skeleton");
     ImGui::SameLine();
-    ImGui::Button(animatorOwner ? animatorOwner->name().c_str() : "(drag an Animator object here)",
-                 ImVec2(-FLT_MIN, 0.0f));
-    if (ImGui::BeginDragDropTarget())
+    bool clearedSkeleton = false;
+    GameObject* offered = drawObjectReferenceSlot("Skeleton", &attachment, animatorOwner,
+                                                  "(drag or pick an Animator object)",
+                                                  clearedSkeleton);
+    if (offered)
     {
-        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kGameObjectDragPayload))
+        if (Animator* offeredAnimator = offered->getComponent<Animator>())
         {
-            const u64 id = *static_cast<const u64*>(payload->Data);
-            if (GameObject* dragged = app().scene().findGameObject(id))
-            {
-                if (Animator* dragged_animator = dragged->getComponent<Animator>())
-                {
-                    attachment.bind(dragged_animator, attachment.boneIndex() >= 0
-                                                          ? attachment.boneIndex()
-                                                          : 0);
-                    app().markDirty();
-                }
-                else
-                    Log::warning("InspectorPanel: '%s' has no Animator component",
-                                dragged->name().c_str());
-            }
+            app().recordUndo();
+            attachment.bind(offeredAnimator,
+                           attachment.boneIndex() >= 0 ? attachment.boneIndex() : 0);
+            app().markDirty();
         }
-        ImGui::EndDragDropTarget();
+        else
+            Log::warning("InspectorPanel: '%s' has no Animator component",
+                        offered->name().c_str());
     }
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Drag an object with an Animator component from the Hierarchy.");
+    if (clearedSkeleton)
+    {
+        app().recordUndo();
+        attachment.unbind();
+        app().markDirty();
+        ImGui::Unindent(14.0f);
+        return;
+    }
 
     if (!animator || !animator->skeleton())
     {
@@ -4058,29 +4317,19 @@ void InspectorPanel::drawThirdPersonComponent(GameObject&, ThirdPerson& camera)
 {
     ImGui::Indent(14.0f);
 
-    GameObject* target = camera.target();
-    ImGui::TextUnformatted("Target");
-    ImGui::SameLine();
-    ImGui::Button(target ? target->name().c_str() : "(drag the player here)",
-                 ImVec2(-FLT_MIN, 0.0f));
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("The object the camera follows. Without one the component does nothing.");
-    if (ImGui::BeginDragDropTarget())
+    bool clearedTarget = false;
+    GameObject* offered = drawObjectReferenceSlot("Target", &camera, camera.target(),
+                                                  "(drag or pick the player)", clearedTarget);
+    if (offered)
     {
-        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kGameObjectDragPayload))
-        {
-            const u64 id = *static_cast<const u64*>(payload->Data);
-            if (GameObject* dragged = app().scene().findGameObject(id))
-            {
-                camera.setTarget(dragged);
-                camera.snap();
-                app().markDirty();
-            }
-        }
-        ImGui::EndDragDropTarget();
+        app().recordUndo();
+        camera.setTarget(offered);
+        camera.snap();
+        app().markDirty();
     }
-    if (target && ImGui::Button("Clear Target"))
+    if (clearedTarget)
     {
+        app().recordUndo();
         camera.setTarget(nullptr);
         app().markDirty();
     }
@@ -4695,25 +4944,18 @@ void InspectorPanel::drawJointComponent(GameObject& object, Physics::Joint& join
         return;
     }
 
-    ImGui::Text("Connected Body: %s",
-               joint.connectedBody() ? joint.connectedBody()->name().c_str() : "(none)");
-    ImGui::Button("Drop object here", ImVec2(-FLT_MIN, 0.0f));
-    if (ImGui::BeginDragDropTarget())
+    bool clearedBody = false;
+    GameObject* offeredBody = drawObjectReferenceSlot("Connected Body", &joint,
+                                                      joint.connectedBody(),
+                                                      "(drag or pick the other body)",
+                                                      clearedBody);
+    if (offeredBody && offeredBody != &object)
     {
-        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(kGameObjectDragPayload))
-        {
-            const u64 id = *static_cast<const u64*>(payload->Data);
-            GameObject* connectedObject = app().scene().findGameObject(id);
-            if (connectedObject && connectedObject != &object)
-            {
-                app().recordUndo();
-                joint.setConnectedBody(connectedObject);
-                app().markDirty();
-            }
-        }
-        ImGui::EndDragDropTarget();
+        app().recordUndo();
+        joint.setConnectedBody(offeredBody);
+        app().markDirty();
     }
-    if (ImGui::Button("Clear"))
+    if (clearedBody)
     {
         app().recordUndo();
         joint.setConnectedBody(nullptr);
@@ -5300,7 +5542,7 @@ void InspectorPanel::drawOrbitComponent(GameObject&, Orbit& orbit)
 
     GameObject* target = orbit.target();
     glm::vec3 targetPoint = orbit.targetPoint();
-    if (drawOrbitTargetSlot(app(), target, targetPoint))
+    if (drawOrbitTargetSlot(&orbit, target, targetPoint))
     {
         if (target)
             orbit.setTarget(target);
@@ -5376,7 +5618,7 @@ void InspectorPanel::drawMayaComponent(GameObject&, Maya& maya)
 
     GameObject* target = maya.target();
     glm::vec3 targetPoint = maya.targetPoint();
-    if (drawOrbitTargetSlot(app(), target, targetPoint))
+    if (drawOrbitTargetSlot(&maya, target, targetPoint))
     {
         if (target)
             maya.setTarget(target);
@@ -6509,6 +6751,460 @@ void InspectorPanel::drawNavMeshSurfaceComponent(GameObject& object, NavMeshSurf
                     app().toasts().error("Could not read " + FileSystem::fileName(path));
             }
         }
+    }
+
+    ImGui::Unindent(14.0f);
+}
+
+void InspectorPanel::drawAgentComponent(Agent& agent)
+{
+    ImGui::Indent(14.0f);
+
+    ImGui::TextWrapped("Steering agent. The settings below tune the vehicle itself; the "
+                      "behaviors underneath are what actually decide where it wants to go.");
+
+    AgentType type = agent.type();
+    if (ImGui::InputScalar("Type", ImGuiDataType_U32, &type, nullptr, nullptr, "%u"))
+    {
+        agent.setType(type);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Bit mask other agents sense this one AS: it is tested against their "
+                         "enemy mask with a bitwise AND, so give each faction its own bit "
+                         "(1, 2, 4, ...) rather than a running count.");
+
+    int groupId = static_cast<int>(agent.groupId());
+    if (ImGui::InputInt("Group id", &groupId))
+    {
+        agent.setGroupId(static_cast<u32>(glm::max(groupId, 0)));
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Agents sharing a non-zero id sense each other as flockmates. "
+                         "Separation, Alignment and Cohesion only ever act between members of "
+                         "the same group, so at 0 - the default - all three do nothing and a "
+                         "flock will happily pile into the same spot.");
+    if (agent.groupId() == 0 && (agent.behavior(AI::BehaviorType::Separation) ||
+                                agent.behavior(AI::BehaviorType::Alignment) ||
+                                agent.behavior(AI::BehaviorType::Cohesion)))
+        ImGui::TextColored(ImVec4(0.95f, 0.7f, 0.3f, 1.0f),
+                          "Group id is 0 - the flocking behaviors below are inert.");
+
+    f32 senseRange = agent.senseRange();
+    if (ImGui::SliderFloat("Sense range", &senseRange, 0.0f, 100.0f, "%.2f"))
+    {
+        agent.setSenseRange(senseRange);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Radius in which other agents are sensed. Everything the flocking "
+                         "behaviors react to has to fall inside this first.");
+
+    f32 maxForce = agent.maxForce();
+    if (ImGui::SliderFloat("Max velocity change", &maxForce, 0.0f, 50.0f, "%.2f"))
+    {
+        agent.setMaxForce(maxForce);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Acceleration limit per update, in units/s. Low turns the agent "
+                         "sluggish and wide; high lets it snap direction instantly.");
+
+    f32 maxSpeed = agent.maxSpeed();
+    if (ImGui::SliderFloat("Max speed", &maxSpeed, 0.0f, 50.0f, "%.2f"))
+    {
+        agent.setMaxSpeed(maxSpeed);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Hard ceiling on speed, in units/s. The velocity is clamped to this "
+                         "after every behavior has had its say.");
+
+    f32 desiredSpeed = agent.desiredSpeed();
+    if (ImGui::SliderFloat("Desired speed", &desiredSpeed, 0.0f, 50.0f, "%.2f"))
+    {
+        agent.setDesiredSpeed(desiredSpeed);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Cruising speed the agent settles at when nothing is pushing it "
+                         "faster or slower. Keep it under Max speed.");
+
+    f32 radius = agent.radius();
+    if (ImGui::SliderFloat("Radius", &radius, 0.01f, 20.0f, "%.2f"))
+    {
+        agent.setRadius(radius);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Bounding-sphere radius used for obstacle avoidance and separation. "
+                         "Should roughly cover the visible mesh.");
+
+    f32 moveX = agent.moveXScalar();
+    f32 moveY = agent.moveYScalar();
+    f32 moveZ = agent.moveZScalar();
+    bool scalarsChanged = false;
+    scalarsChanged |= ImGui::SliderFloat("Move X scalar", &moveX, 0.0f, 1.0f, "%.2f");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Per-axis velocity scalar: 0 locks the X axis, 1 leaves it free. "
+                         "Above 1 destabilises the integration.");
+    scalarsChanged |= ImGui::SliderFloat("Move Y scalar", &moveY, 0.0f, 1.0f, "%.2f");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Per-axis velocity scalar: 0 locks the Y axis, 1 leaves it free. "
+                         "Locked (0) by default - that is what keeps agents on the ground "
+                         "plane instead of drifting up. Above 1 destabilises the integration.");
+    scalarsChanged |= ImGui::SliderFloat("Move Z scalar", &moveZ, 0.0f, 1.0f, "%.2f");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Per-axis velocity scalar: 0 locks the Z axis, 1 leaves it free. "
+                         "Above 1 destabilises the integration.");
+    if (scalarsChanged)
+    {
+        agent.setMoveScalars(moveX, moveY, moveZ);
+        app().markDirty();
+    }
+
+    f32 yawOffset = agent.modelYawOffset();
+    if (ImGui::SliderFloat("Model yaw offset", &yawOffset, -180.0f, 180.0f, "%.0f deg"))
+    {
+        agent.setModelYawOffset(yawOffset);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Turns the mesh relative to the direction of travel, for a model whose "
+                         "own front is not where the engine expects it. A model that flies "
+                         "backwards wants 180; one that flies sideways, 90 or -90. Leave at 0 "
+                         "for a mesh authored facing forward.");
+
+    ImGui::Separator();
+    drawAgentBehaviors(agent);
+
+    ImGui::Unindent(14.0f);
+}
+
+void InspectorPanel::drawAgentBehaviors(Agent& agent)
+{
+    ImGui::Text("Behaviors: %zu", agent.behaviorCount());
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ICON_MDI_PLUS "##AddBehavior"))
+        ImGui::OpenPopup("AddBehaviorMenu");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Attach another steering behavior. Several can run at once - each "
+                         "one adds its own contribution, weighted by its Gain.");
+
+    if (ImGui::BeginPopup("AddBehaviorMenu"))
+    {
+        for (u8 i = 0; i < static_cast<u8>(AI::BehaviorType::Count); ++i)
+        {
+            const AI::BehaviorType type = static_cast<AI::BehaviorType>(i);
+            if (!ImGui::MenuItem(AI::BehaviorFactory::name(type)))
+                continue;
+            app().recordUndo();
+            agent.addBehavior(type);
+            app().markDirty();
+        }
+        ImGui::EndPopup();
+    }
+
+    ImGui::SameLine();
+    if (ImGui::SmallButton(ICON_MDI_DELETE "##ClearBehaviors"))
+    {
+        app().recordUndo();
+        agent.clearBehaviors();
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Removes every behavior, leaving the agent inert.");
+
+    const bool showForces = app().engine().debugShowAIBehaviorForces;
+    if (agent.behaviorCount() > 0 && !showForces)
+        ImGui::TextDisabled("Turn on Debug > AI Debug > Draw behavior forces to see each "
+                            "behavior's share of the steering here.");
+
+    // Removal is deferred to after the loop: dropping one mid-iteration would
+    // shift every index still to be drawn.
+    AI::Behavior* toRemove = nullptr;
+    for (usize i = 0; i < agent.behaviorCount(); ++i)
+    {
+        AI::Behavior* behavior = agent.behaviorAt(i);
+        if (!behavior)
+            continue;
+        // By index, not by name: two behaviors of the same type would
+        // otherwise share every widget id below.
+        ImGui::PushID(static_cast<int>(i));
+        const bool open = ImGui::TreeNode(behavior->name());
+        // How much this behavior alone moved the agent last pass, so the one
+        // that dominates is readable here instead of only in the viewport.
+        // Only captured while Debug's "Draw behavior forces" is on, hence the
+        // dash rather than a stale 0.000 when it is not.
+        if (showForces)
+        {
+            ImGui::SameLine();
+            ImGui::TextDisabled("%.3f", glm::length(behavior->lastContribution()));
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Length of this behavior's own contribution to the desired "
+                                 "move on the last update - its share of the steering, after "
+                                 "Gain. Compare against the other behaviors to see which one "
+                                 "is driving the motion.");
+        }
+        ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - 22.0f);
+        if (ImGui::SmallButton(ICON_MDI_DELETE))
+            toRemove = behavior;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Remove this behavior");
+        if (open)
+        {
+            if (const char* warning = routingBehaviorWarning(*behavior, app().scene()))
+            {
+                // TextWrapped, not TextColored: the inspector is narrow and
+                // a warning clipped at the panel edge stops being one.
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.65f, 0.2f, 1.0f));
+                ImGui::TextWrapped("%s", warning);
+                ImGui::PopStyleColor();
+            }
+
+            f32 gain = behavior->gain();
+            if (ImGui::SliderFloat("Gain", &gain, 0.0f, 10.0f, "%.2f"))
+            {
+                behavior->setGain(gain);
+                app().markDirty();
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Weight of this behavior's contribution against the others. "
+                                 "0 mutes it without detaching it - the way to isolate which "
+                                 "behavior is producing a motion.");
+
+            for (u32 p = 0; p < behavior->paramCount(); ++p)
+            {
+                const AI::BehaviorParam& info = behavior->paramInfo(p);
+                ImGui::PushID(static_cast<int>(p));
+                switch (info.kind)
+                {
+                case AI::BehaviorParam::Kind::Float:
+                {
+                    f32 value = behavior->paramFloat(p);
+                    if (ImGui::SliderFloat(info.name, &value, info.minValue, info.maxValue,
+                                          "%.3f"))
+                    {
+                        behavior->setParamFloat(p, value);
+                        app().markDirty();
+                    }
+                    break;
+                }
+                case AI::BehaviorParam::Kind::Int:
+                {
+                    int value = static_cast<int>(behavior->paramFloat(p));
+                    if (ImGui::SliderInt(info.name, &value, static_cast<int>(info.minValue),
+                                        static_cast<int>(info.maxValue)))
+                    {
+                        behavior->setParamFloat(p, static_cast<f32>(value));
+                        app().markDirty();
+                    }
+                    break;
+                }
+                case AI::BehaviorParam::Kind::Bool:
+                {
+                    bool value = behavior->paramBool(p);
+                    if (ImGui::Checkbox(info.name, &value))
+                    {
+                        behavior->setParamBool(p, value);
+                        app().markDirty();
+                    }
+                    break;
+                }
+                case AI::BehaviorParam::Kind::Vec3:
+                {
+                    glm::vec3 value = behavior->paramVec3(p);
+                    if (ImGui::DragFloat3(info.name, &value.x, 0.05f))
+                    {
+                        behavior->setParamVec3(p, value);
+                        app().markDirty();
+                    }
+                    break;
+                }
+                }
+                if (ImGui::IsItemHovered() && info.tooltip && info.tooltip[0])
+                    ImGui::SetTooltip("%s", info.tooltip);
+                ImGui::PopID();
+            }
+            ImGui::TreePop();
+        }
+        ImGui::PopID();
+    }
+
+    if (toRemove)
+    {
+        app().recordUndo();
+        agent.removeBehavior(*toRemove);
+        app().markDirty();
+    }
+}
+
+void InspectorPanel::drawObstacleComponent(Obstacle& obstacle)
+{
+    static const char* const kShapeNames[] = {"Sphere", "Plane", "Rectangle", "Box"};
+    static const char* const kSeenFromNames[] = {"Outside", "Inside", "Both"};
+
+    ImGui::Indent(14.0f);
+
+    ImGui::TextWrapped("Shapes steering agents avoid. The whole list follows this object's "
+                      "transform, so the gizmo places the group and each shape's own offset "
+                      "and rotation place it inside the group - one object covers a whole "
+                      "ruin, several boulders and a trunk, instead of one object per rock.");
+
+    if (ImGui::Button("Add sphere"))
+    {
+        app().recordUndo();
+        obstacle.addSphere(1.0f);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Append a sphere: the cheapest test, and the right fit for a boulder.");
+    ImGui::SameLine();
+    if (ImGui::Button("Add box"))
+    {
+        app().recordUndo();
+        obstacle.addBox(1.0f, 1.0f, 1.0f);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Append a box: a closed volume, for a wall segment or a crate.");
+    ImGui::SameLine();
+    if (ImGui::Button("Add rectangle"))
+    {
+        app().recordUndo();
+        obstacle.addRectangle(1.0f, 1.0f);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Append a rectangle: a flat quad, one face with no thickness.");
+    ImGui::SameLine();
+    if (ImGui::Button("Add plane"))
+    {
+        app().recordUndo();
+        obstacle.addPlane();
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Append a plane: an infinite half-space, for a ground or a boundary.");
+
+    const u32 shapeCount = obstacle.shapeCount();
+    if (shapeCount == 0)
+        ImGui::TextDisabled("No shapes: this obstacle steers nobody.");
+
+    // Cached before the loop: removing inside it would shift every later
+    // index, so at most one removal is applied after the list is drawn.
+    u32 shapeToRemove = shapeCount;
+
+    for (u32 i = 0; i < shapeCount; ++i)
+    {
+        ImGui::PushID(static_cast<int>(i));
+
+        ObstacleShapeDesc desc = obstacle.shapeDesc(i);
+        bool changed = false;
+
+        char label[64];
+        std::snprintf(label, sizeof(label), "%u: %s", i, kShapeNames[static_cast<int>(desc.shape)]);
+        const bool open = ImGui::TreeNodeEx(label, ImGuiTreeNodeFlags_DefaultOpen);
+
+        ImGui::SameLine(ImGui::GetContentRegionAvail().x - 40.0f);
+        if (ImGui::SmallButton(ICON_MDI_DELETE "##removeShape"))
+            shapeToRemove = i;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Remove this shape from the list.");
+
+        if (open)
+        {
+            int shape = static_cast<int>(desc.shape);
+            if (ImGui::Combo("Shape", &shape, kShapeNames, IM_ARRAYSIZE(kShapeNames)))
+            {
+                desc.shape = static_cast<ObstacleShape>(shape);
+                changed = true;
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Sphere is the cheapest test; Plane is an infinite half-space; "
+                                 "Rectangle is a flat quad; Box is a closed volume. The other "
+                                 "shapes' sizes are kept, so switching back restores them.");
+
+            switch (desc.shape)
+            {
+            case ObstacleShape::Sphere:
+                changed |= ImGui::SliderFloat("Radius", &desc.radius, 0.01f, 100.0f, "%.2f");
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Sphere radius, in world units, around this shape's offset.");
+                break;
+            case ObstacleShape::Plane:
+                ImGui::TextDisabled("The plane is infinite: only its offset and rotation "
+                                   "matter, not a size.");
+                break;
+            case ObstacleShape::Rectangle:
+                changed |= ImGui::SliderFloat("Width", &desc.width, 0.01f, 100.0f, "%.2f");
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Extent along this shape's local X axis.");
+                changed |= ImGui::SliderFloat("Height", &desc.height, 0.01f, 100.0f, "%.2f");
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Extent along this shape's local Y axis.");
+                break;
+            case ObstacleShape::Box:
+                changed |= ImGui::SliderFloat("Width", &desc.width, 0.01f, 100.0f, "%.2f");
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Extent along this shape's local X axis.");
+                changed |= ImGui::SliderFloat("Height", &desc.height, 0.01f, 100.0f, "%.2f");
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Extent along this shape's local Y axis.");
+                changed |= ImGui::SliderFloat("Depth", &desc.depth, 0.01f, 100.0f, "%.2f");
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Extent along this shape's local Z axis.");
+                break;
+            }
+
+            changed |= ImGui::DragFloat3("Offset", &desc.offset.x, 0.05f);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Where this shape sits inside the object, in the object's own "
+                                 "local axes. Zero puts it on the object's origin.");
+
+            // Euler degrees is what gets typed by hand; the desc keeps the
+            // quaternion, so the angles are rebuilt from it every frame and
+            // an equivalent set of angles may come back after a drag.
+            glm::vec3 eulerDegrees = glm::degrees(glm::eulerAngles(desc.rotation));
+            if (ImGui::DragFloat3("Rotation", &eulerDegrees.x, 0.5f))
+            {
+                desc.rotation = glm::quat(glm::radians(eulerDegrees));
+                changed = true;
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("How this shape is turned inside the object, in degrees, "
+                                 "around the object's own local axes.");
+
+            int seenFrom = static_cast<int>(desc.seenFrom);
+            if (ImGui::Combo("Seen from", &seenFrom, kSeenFromNames, IM_ARRAYSIZE(kSeenFromNames)))
+            {
+                desc.seenFrom = static_cast<AI::ObstacleSeenFrom>(seenFrom);
+                changed = true;
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Which side of this shape is solid. Outside: a solid chunk in "
+                                 "clear space. Inside: clear space enclosed by solid, so agents "
+                                 "are kept in. Both: a hollow shell. It is per shape, so a solid "
+                                 "boulder and a hollow room can share one object.");
+
+            ImGui::TreePop();
+        }
+
+        if (changed)
+        {
+            obstacle.setShapeDesc(i, desc);
+            app().markDirty();
+        }
+
+        ImGui::PopID();
+    }
+
+    if (shapeToRemove < shapeCount)
+    {
+        app().recordUndo();
+        obstacle.removeShape(shapeToRemove);
+        app().markDirty();
     }
 
     ImGui::Unindent(14.0f);

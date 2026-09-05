@@ -22,6 +22,9 @@ public:
 private:
     void updateNavigation();
     void drawSceneGizmos(GameObject& object);
+    // The band across the top of the viewport while a prefab is open for
+    // editing on its own. Draws nothing otherwise.
+    void drawPrefabEditorBar();
     RenderTextureOutput mOutput;
     int mTool = 0;
     bool mSnap = false;

@@ -2,6 +2,7 @@
 
 #include "panels/ViewportPanel.h"
 
+#include "Agent.h"
 #include "Animation.h"
 #include "AssetManager.h"
 #include "Camera.h"
@@ -9,6 +10,7 @@
 #include "DebugDraw3D.h"
 #include "EditorApplication.h"
 #include "Engine.h"
+#include "FileSystem.h"
 #include "Forest.h"
 #include "GameObject.h"
 #include "Grass.h"
@@ -696,6 +698,59 @@ void ViewportPanel::drawBonePoseGizmo(const glm::vec2& imageMin, const glm::vec2
     }
 }
 
+void ViewportPanel::drawPrefabEditorBar()
+{
+    if (!app().editingPrefab())
+        return;
+
+    // Loud on purpose. The scene the user was working on has vanished from
+    // the viewport, and the only acceptable answer to "where did my scene
+    // go" is a band across the top of the viewport saying so.
+    const ImVec2 available(ImGui::GetContentRegionAvail().x, 0.0f);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.36f, 0.24f, 0.05f, 1.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 4.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 6.0f));
+    ImGui::BeginChild("##viewport_prefab_bar", available, ImGuiChildFlags_AutoResizeY);
+
+    const std::string& path = app().editedPrefabPath();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(ImVec4(1.0f, 0.84f, 0.4f, 1.0f), ICON_MDI_PENCIL_BOX_OUTLINE " Prefab");
+    ImGui::SameLine();
+    ImGui::TextDisabled(ICON_MDI_CHEVRON_RIGHT);
+    ImGui::SameLine();
+    ImGui::TextUnformatted(FileSystem::fileName(path).c_str());
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", path.c_str());
+    ImGui::SameLine();
+    ImGui::TextDisabled("- editing in isolation, the scene is put aside");
+
+    ImGui::SameLine();
+    const f32 buttons = 130.0f + 90.0f + ImGui::GetStyle().ItemSpacing.x;
+    const f32 rightEdge = ImGui::GetWindowContentRegionMax().x - buttons;
+    if (rightEdge > ImGui::GetCursorPosX())
+        ImGui::SetCursorPosX(rightEdge);
+
+    if (ImGui::Button(ICON_MDI_CONTENT_SAVE " Save & Close", ImVec2(130.0f, 0.0f)))
+        app().closePrefabEditor(true);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Writes this object back to %s, brings the scene back, and rebuilds "
+                          "every instance of the prefab in it from what was just written.\n\n"
+                          "DESTRUCTIVE to the other instances: they keep only their own position, "
+                          "rotation and scale.",
+                          path.c_str());
+    ImGui::SameLine();
+    if (ImGui::Button(ICON_MDI_CLOSE " Discard", ImVec2(90.0f, 0.0f)))
+        app().closePrefabEditor(false);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Throws away everything done here and brings the scene back. The prefab "
+                          "file and its instances are left exactly as they were.");
+
+    ImGui::EndChild();
+    ImGui::PopStyleVar(2);
+    ImGui::PopStyleColor();
+    ImGui::Dummy(ImVec2(0.0f, 3.0f));
+}
+
 void ViewportPanel::onImGui()
 {
     // Required once per frame (ImGuizmo.h's own comment: "call BeginFrame
@@ -797,6 +852,8 @@ void ViewportPanel::onImGui()
     ImGui::Dummy(ImVec2(0.0f, 4.0f));
     ImGui::Separator();
     ImGui::Dummy(ImVec2(0.0f, 3.0f));
+
+    drawPrefabEditorBar();
 
     GameObject* selectedTerrainObject = app().selection().resolve(app().scene());
     Terrain* selectedTerrain = selectedTerrainObject
@@ -907,31 +964,41 @@ void ViewportPanel::onImGui()
         app().scene().debugDrawPhysicsJoints();
     if (live && app().engine().debugShowAIObstacles)
         app().scene().debugDrawObstacles();
+    if (live && app().engine().debugShowAIAgents)
+        app().scene().debugDrawAgents();
+    if (live && app().engine().debugShowAIContainment)
+        app().scene().debugDrawAgentContainment();
+    // Set both ways, every frame: this is the single owner of the capture
+    // the behavior-force view reads, so switching the view off has to
+    // switch the cost off with it.
+    Agent::setRecordBehaviorContributions(live && app().engine().debugShowAIBehaviorForces);
+    if (live && app().engine().debugShowAIBehaviorForces)
+        app().scene().debugDrawAgentBehaviorForces();
     if (GameObject* selected = live ? app().selection().resolve(app().scene()) : nullptr)
     {
         if (MeshRenderer* renderer = selected->getComponent<MeshRenderer>())
         {
             if (renderer->mesh().valid())
             {
-                // The outline hull is built from the mesh's raw, un-skinned
+                // The world bounding box is the default selection frame: one
+                // box of lines, whatever the mesh's size. The silhouette
+                // outline is a setting, and even then only for a mesh it can
+                // trace correctly - the hull is built from the raw, un-skinned
                 // vertices (DebugDraw3D.cpp's outline shader has no skin
-                // palette at all) - fine for a static mesh, but a skinned one
-                // posed away from bind pose leaves the hull tracing a shape
-                // that no longer matches what is actually on screen, cutting
-                // across the real silhouette instead of framing it. A world
-                // AABB has no pose to get wrong, so it is what stands in
-                // until the outline itself learns to skin (the proper fix -
-                // Lumix's own selection highlight sidesteps this a different
-                // way, a screen-space pass over the already-posed render
-                // instead of a second raw-geometry draw).
+                // palette at all), so a skinned mesh posed away from bind pose
+                // would have it cutting across the real silhouette instead of
+                // framing it, and above the index budget the two extra draws
+                // of the whole mesh cost more than the scene.
                 const Mesh* mesh = Assets().getMesh(renderer->mesh());
                 constexpr u32 maxOutlineIndices = 300000;
-                if (mesh && (mesh->isSkinned() || mesh->indexCount > maxOutlineIndices))
-                    DebugDraw().box(transformAABB(mesh->bounds, selected->globalTransform()),
-                                    Color::Orange);
-                else
+                const bool outline = app().settings().viewportSelectionOutline && mesh &&
+                                     !mesh->isSkinned() && mesh->indexCount <= maxOutlineIndices;
+                if (outline)
                     DebugDraw().outline(renderer->mesh(), selected->globalTransform(),
                                         Color::Orange);
+                else if (mesh)
+                    DebugDraw().box(transformAABB(mesh->bounds, selected->globalTransform()),
+                                    Color::Orange);
 
                 // Every submesh box at once, for reading how the mesh is
                 // split - see EditorApplication::showSubmeshBounds().

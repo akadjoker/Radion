@@ -48,6 +48,14 @@ public:
     {
         return mSelection;
     }
+    // InspectorPanel's GameObject reference fields asking HierarchyPanel to
+    // route its next click into a field instead of into the selection - same
+    // mediator shape as requestFocusObject() below, and for the same reason
+    // (PLANO_EDITOR.md rule 1: panels never reach into one another).
+    ObjectPickRequest& objectPick()
+    {
+        return mObjectPick;
+    }
     // Every Log::error and Log::warning in the whole engine becomes a toast,
     // rather than each call site remembering to raise one - the pairing is
     // what drifts, and an error nobody sees is the same as no error at all.
@@ -231,6 +239,64 @@ public:
     bool duplicateObjectGrid(GameObject& source, bool alongX, bool alongZ, u32 countX, u32 countZ,
                              f32 spacing);
 
+    // The three things that can be done to a prefab instance. All three
+    // record undo, mark the scene dirty and keep the selection pointing at
+    // whatever survived - the first two destroy and recreate objects, so
+    // neither returns a pointer and neither may be called with one held
+    // across it.
+    //
+    // applyToPrefab() rewrites the prefab file from `instance` as it stands
+    // in the scene, then rebuilds every OTHER instance of it from the new
+    // file. That is what makes the link live, and it is destructive: the
+    // other instances lose whatever was edited on them locally, keeping only
+    // their own root transform. Refuses when the subtree contains an
+    // instance of the very prefab being written.
+    //
+    // revertToPrefab() throws away the local edits on `instance` alone.
+    //
+    // breakPrefabLink() clears the mark: an ordinary object from then on,
+    // untouched by any later Apply.
+    bool applyToPrefab(GameObject& instance);
+    bool revertToPrefab(GameObject& instance);
+    bool breakPrefabLink(GameObject& instance);
+
+    // Written once here because the Hierarchy's context menu and the
+    // Inspector's header both offer the same three commands, and two copies
+    // of a warning about a destructive action is how the two drift apart.
+    static const char* applyToPrefabTooltip();
+    static const char* revertToPrefabTooltip();
+    static const char* breakPrefabLinkTooltip();
+
+    // Isolated prefab editing. openPrefabForEdit() snapshots the scene being
+    // edited, installs a temporary scene holding one instance of `path` at
+    // the origin, and leaves the editor there until closePrefabEditor().
+    // `path` is search-path-relative, the same form prefabSource() carries.
+    //
+    // closePrefabEditor(true) writes the temporary scene's root back to the
+    // file, restores the real scene, and only then propagates to the
+    // instances that were already in it - propagating first would rebuild
+    // objects in a scene that is about to be thrown away. closePrefabEditor
+    // (false) restores and writes nothing.
+    //
+    // The real scene comes back exactly as it was, down to its dirty flag
+    // and its path: editing a prefab is not an edit of the scene, and it
+    // must not silently mark one clean either.
+    //
+    // Play and this mode are mutually exclusive. Entering is refused while
+    // playing rather than stopping the Play, because a Play the user is
+    // watching should never be torn down by a click in the asset browser.
+    bool openPrefabForEdit(const std::string& path);
+    void closePrefabEditor(bool save);
+    bool editingPrefab() const
+    {
+        return mEditingPrefab;
+    }
+    const std::string& editedPrefabPath() const
+    {
+        return mEditedPrefabPath;
+    }
+    static const char* editPrefabTooltip();
+
     // "wp_00" -> "wp_01" -> "wp_02", keeping the original zero padding and
     // widening it only when the counter runs past it ("wp_99" -> "wp_100").
     // A name with no trailing digits gets a "_01" suffix instead. Keeps
@@ -279,6 +345,15 @@ public:
     // itself navigates freely from there - this is a starting point, not a
     // boundary.
     std::string assetBrowserRoot() const;
+
+    // Turns a path a file dialog produced into the search-path-relative name
+    // FileSystem and every asset reference in a scene file use - the form
+    // that keeps a scene portable between machines. Empty when `absolute` is
+    // not under any registered root, which is the caller's cue that the file
+    // is not usable as an asset reference. Uncached, for one-shot dialog
+    // results; AssetsPanel keeps its own cached version for the per-frame
+    // traffic a directory listing generates.
+    std::string assetRelativePath(const std::string& absolute) const;
 
     // Editor-only preferences (theme, last-used paths - see EditorSettings)
     // - SettingsPanel reads/writes through this rather than owning its own
@@ -411,11 +486,13 @@ private:
     void replaceScene(Scene* replacement);
     void startDeferredStartupLoad();
     void applyPersistedDebugSettings();
+    int storedViewMode() const;
     void storeRuntimeDebugSettings();
 
     Engine& mEngine;
     SceneSerializer mSerializer;
     EditorSelection mSelection;
+    ObjectPickRequest mObjectPick;
     EditorToasts mToasts;
     // logSink() is a plain function pointer with no `this` to route through.
     static EditorApplication* sInstance;
@@ -493,6 +570,26 @@ private:
     bool mPlaying = false;
     nlohmann::json mEditSnapshot; // valid only while mPlaying
 
+    // Prefab edit mode. A second snapshot rather than a share of
+    // mEditSnapshot: the two states are exclusive, but one field holding
+    // whichever of two scenes happens to be suspended is what turns a future
+    // "Play from inside a prefab" into silent data loss instead of a
+    // compiler-visible mistake.
+    bool mEditingPrefab = false;
+    std::string mEditedPrefabPath;      // search-path-relative, as prefabSource()
+    std::string mEditedPrefabFile;      // resolved on entry, written to on save
+    // The object being authored inside the temporary scene. Kept as an id,
+    // not a pointer: an undo inside prefab mode rebuilds the scene and every
+    // pointer into it with it, while ids survive.
+    u64 mEditedPrefabRoot = 0;
+    nlohmann::json mPrefabSceneSnapshot; // the real scene, valid while mEditingPrefab
+    // The real scene's own bookkeeping, parked for the duration. Restored
+    // verbatim on the way out - a prefab edit never dirties or renames the
+    // scene it was started from.
+    std::string mPrefabReturnScenePath;
+    bool mPrefabReturnDirty = false;
+    glm::vec3 mPrefabReturnCursor3D = glm::vec3(0.0f);
+
     ViewMode mViewMode = ViewMode::Scene;
     bool mSceneRendered = false;
     bool mStartupLoadPending = false;
@@ -523,6 +620,12 @@ private:
     };
     std::vector<UndoState> mUndoStates;
     usize mUndoPosition = 0;
+    // The real scene's history, parked while a prefab is being edited. The
+    // temporary scene gets an empty one, so a Ctrl+Z in prefab mode can
+    // never restore a scene that is not on screen, and coming back finds the
+    // history exactly where it was left.
+    std::vector<UndoState> mPrefabReturnUndoStates;
+    usize mPrefabReturnUndoPosition = 0;
 
     void restoreMeshEdit(const UndoState& state);
 };

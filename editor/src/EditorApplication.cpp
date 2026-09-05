@@ -19,6 +19,7 @@
 #include "MeshRenderer.h"
 #include "ParticlePass.h"
 #include "PostProcess.h"
+#include "Prefab.h"
 #include "Scene.h"
 #include "ScriptCache.h"
 #include "Shadows.h"
@@ -233,6 +234,21 @@ void EditorApplication::applyPersistedDebugSettings()
     mEngine.debugShowPhysicsContacts = mSettings.showPhysicsContacts;
     mEngine.debugShowPhysicsJoints = mSettings.showPhysicsJoints;
     mEngine.debugShowAIObstacles = mSettings.showAIObstacles;
+    mEngine.debugShowAIContainment = mSettings.showAIContainment;
+    mEngine.debugShowAIAgents = mSettings.showAIAgents;
+    mEngine.debugShowAIBehaviorForces = mSettings.showAIBehaviorForces;
+}
+
+int EditorApplication::storedViewMode() const
+{
+    // Play is a transient state, not a preference: quitting (or autosaving)
+    // mid-Play would otherwise reopen the editor in Game view with nothing
+    // running, and no obvious way back to the scene. The prefab editor is
+    // transient for the same reason - it has no game view of its own, and
+    // persisting one from it would reopen on an empty Game panel.
+    if (mPlaying || mEditingPrefab)
+        return 0;
+    return mViewMode == ViewMode::Game ? 1 : 0;
 }
 
 void EditorApplication::storeRuntimeDebugSettings()
@@ -246,6 +262,9 @@ void EditorApplication::storeRuntimeDebugSettings()
     mSettings.showPhysicsContacts = mEngine.debugShowPhysicsContacts;
     mSettings.showPhysicsJoints = mEngine.debugShowPhysicsJoints;
     mSettings.showAIObstacles = mEngine.debugShowAIObstacles;
+    mSettings.showAIContainment = mEngine.debugShowAIContainment;
+    mSettings.showAIAgents = mEngine.debugShowAIAgents;
+    mSettings.showAIBehaviorForces = mEngine.debugShowAIBehaviorForces;
 }
 
 EditorApplication::EditorApplication(Engine& engine) : mEngine(engine)
@@ -316,7 +335,7 @@ EditorApplication::~EditorApplication()
     // Shutdown logs after this object is gone otherwise reach mToasts.
     sInstance = nullptr;
     mSettings.cursor3D = mCursor3D;
-    mSettings.viewMode = mViewMode == ViewMode::Game ? 1 : 0;
+    mSettings.viewMode = storedViewMode();
     storeRuntimeDebugSettings();
     for (EditorPanel* panel : mPanels)
         mSettings.panelOpen[panel->title()] = panel->active();
@@ -397,31 +416,39 @@ void EditorApplication::buildDefaultScene()
 
 void EditorApplication::applyNewSceneRenderDefaults()
 {
-    // A new scene should start cheap and neutral: it is easier to opt into a
-    // look than to diagnose bloom, temporal history or a local-light shadow
-    // atlas that was silently inherited from the previous scene.
+    // A new scene starts with the desktop look, not with a neutral one. The
+    // stack off means no tone mapping at all - the viewport then shows a
+    // clamped HDR buffer through a fallback gamma, which reads as a flat,
+    // washed image and is not what any of this is meant to look like.
     PostProcessStack& post = mEngine.postProcess();
-    post.enabled = false;
-    post.ssaoEnabled = false;
+    post.enabled = true;
+    post.ssaoEnabled = true;
+    post.setEnabled(PostEffect::Bloom, true);
+    post.setEnabled(PostEffect::FXAA, true);
+    // Temporal accumulation stays opt-in while the reactive mask is still
+    // written as a constant zero: with it, transparencies and particles
+    // trail. FXAA covers the edges until that is fixed.
     post.taaEnabled = false;
-    post.setEnabled(PostEffect::Bloom, false);
-    post.setEnabled(PostEffect::FXAA, false);
 
     if (LensFlarePass* lensFlare = mEngine.lensFlare())
         lensFlare->enabled = false;
 
-    // Four stable 1024 cascades cover a normal new scene well while keeping
-    // the first cascade dense. Local-light shadows stay opt-in: a few point
+    // Four stable 2048 cascades: a desktop GPU rasterizes them comfortably,
+    // and the extra density is what stops the first cascade showing its
+    // texels on a near wall. Local-light shadows stay opt-in: a few point
     // lights can otherwise consume the atlas before the author asks for it.
     if (CascadeShadowSettings* shadows = mEngine.cascadeSettings())
     {
         *shadows = CascadeShadowSettings();
         shadows->enabled = true;
         shadows->count = 4;
-        shadows->resolution = 1024;
+        shadows->resolution = 2048;
         shadows->distance = 150.0f;
         shadows->blend = true;
-        shadows->quality = 2;
+        // Sixteen Vogel taps. Four is a hard edge with a stair on it; the
+        // early-out in SamplePcfShadow means the extra taps are only paid
+        // along the penumbra, not across the lit surface.
+        shadows->quality = 4;
     }
     mEngine.setSunShadows(true);
     mEngine.setPointShadows(false);
@@ -581,6 +608,361 @@ bool EditorApplication::duplicateObjectGrid(GameObject& source, bool alongX, boo
     return true;
 }
 
+bool EditorApplication::applyToPrefab(GameObject& instance)
+{
+    const std::string source = instance.prefabSource();
+    if (source.empty())
+        return false;
+
+    // A subtree that contains an instance of the file being written would
+    // grow by one nested copy per Apply, without limit. Caught before undo is
+    // recorded and before anything is written.
+    if (Prefab::wouldContainItself(instance, source))
+    {
+        Log::error("EditorApplication: '%s' contains an instance of itself", source.c_str());
+        toasts().error(FileSystem::fileName(source) + " contains an instance of itself");
+        return false;
+    }
+
+    // prefabSource() is search-path-relative, which is what reading wants;
+    // writing needs the real file the search found.
+    const std::string target = FileSystem::getSingleton().resolve(source);
+    if (target.empty())
+    {
+        Log::error("EditorApplication: prefab '%s' is not on any search path", source.c_str());
+        toasts().error("Could not find " + FileSystem::fileName(source));
+        return false;
+    }
+
+    recordUndo();
+
+    Prefab prefab;
+    if (!prefab.saveToFile(target, instance))
+    {
+        Log::error("EditorApplication: could not write prefab '%s'", target.c_str());
+        toasts().error("Could not write " + FileSystem::fileName(source));
+        return false;
+    }
+    // saveToFile() left the on-disk path behind; the instances in the scene
+    // are marked with the relative one.
+    prefab.setPath(source);
+
+    // The instance this came from is already exactly the document - rebuilding
+    // it would only destroy the object the user has selected for nothing.
+    const u64 keptId = instance.id();
+    SceneLoadResult result;
+    const usize rebuilt = prefab.propagate(scene(), &instance, result);
+    for (const SceneDiagnostic& diagnostic : result.diagnostics)
+        Log::warning("EditorApplication: apply to prefab - %s: %s", diagnostic.jsonPath.c_str(),
+                     diagnostic.message.c_str());
+
+    selection().select(keptId);
+    markDirty();
+    toasts().success("Saved " + FileSystem::fileName(source) + ", updated " +
+                     std::to_string(rebuilt) + (rebuilt == 1 ? " instance" : " instances"));
+    return true;
+}
+
+bool EditorApplication::revertToPrefab(GameObject& instance)
+{
+    const std::string source = instance.prefabSource();
+    if (source.empty())
+        return false;
+
+    Prefab prefab;
+    if (!prefab.load(source))
+    {
+        Log::error("EditorApplication: could not read prefab '%s'", source.c_str());
+        toasts().error("Could not read " + FileSystem::fileName(source));
+        return false;
+    }
+
+    recordUndo();
+
+    // The rebuild reuses this id, so it is what the selection can be put back
+    // on afterwards - the GameObject itself is a different one by then.
+    const u64 keptId = instance.id();
+    SceneLoadResult result;
+    const bool ok = prefab.revert(scene(), instance, result) != nullptr;
+    for (const SceneDiagnostic& diagnostic : result.diagnostics)
+        Log::warning("EditorApplication: revert to prefab - %s: %s", diagnostic.jsonPath.c_str(),
+                     diagnostic.message.c_str());
+    if (!ok)
+    {
+        toasts().error("Could not revert to " + FileSystem::fileName(source));
+        return false;
+    }
+
+    selection().select(keptId);
+    markDirty();
+    toasts().success("Reverted to " + FileSystem::fileName(source));
+    return true;
+}
+
+const char* EditorApplication::applyToPrefabTooltip()
+{
+    return "Writes this object, its components and its children back to the prefab file, then "
+           "rebuilds every other instance of it in the scene from what was just written.\n\n"
+           "DESTRUCTIVE: the other instances lose whatever was edited on them here in the scene - "
+           "components, values, children, all of it. Only their own position, rotation and scale "
+           "survive.";
+}
+
+const char* EditorApplication::revertToPrefabTooltip()
+{
+    return "Rebuilds this one instance from the prefab file, throwing away every local edit made "
+           "to it in the scene. Its position, rotation and scale are kept; its components and "
+           "children go back to what the file says.\n\nOther instances are not touched.";
+}
+
+const char* EditorApplication::breakPrefabLinkTooltip()
+{
+    return "Forgets which prefab this came from. The object stays exactly as it is and becomes an "
+           "ordinary one: no later Apply to Prefab will ever rebuild it again.";
+}
+
+bool EditorApplication::breakPrefabLink(GameObject& instance)
+{
+    if (!instance.isPrefabInstance())
+        return false;
+    recordUndo();
+    instance.setPrefabSource(std::string());
+    markDirty();
+    toasts().success("Prefab link removed");
+    return true;
+}
+
+const char* EditorApplication::editPrefabTooltip()
+{
+    return "Opens this prefab on its own, in a temporary scene holding nothing but it. The scene "
+           "being edited is put aside untouched - including whether it had unsaved changes - and "
+           "comes back when the prefab editor is closed.\n\n"
+           "Save & Close writes the file and then rebuilds every instance of it in the scene, the "
+           "same way Apply to Prefab does. Discard writes nothing.";
+}
+
+bool EditorApplication::openPrefabForEdit(const std::string& path)
+{
+    if (path.empty())
+        return false;
+    if (mEditingPrefab)
+    {
+        // Nesting would need a stack of parked scenes and a breadcrumb that
+        // can walk back up it. One level, stated plainly, until there is a
+        // reason for more.
+        toasts().warning("Close the current prefab before opening another");
+        return false;
+    }
+    if (mPlaying)
+    {
+        toasts().warning("Stop Play before editing a prefab");
+        return false;
+    }
+
+    Prefab prefab;
+    if (!prefab.load(path))
+    {
+        Log::error("EditorApplication: could not read prefab '%s'", path.c_str());
+        toasts().error("Could not read " + FileSystem::fileName(path));
+        return false;
+    }
+
+    // Resolved now rather than on the way out: a prefab whose file cannot be
+    // found is one whose Save & Close would fail after the user has already
+    // done the work, which is the worst possible moment to say so.
+    const std::string file = FileSystem::getSingleton().resolve(path);
+    if (file.empty())
+    {
+        Log::error("EditorApplication: prefab '%s' is not on any search path", path.c_str());
+        toasts().error("Could not find " + FileSystem::fileName(path));
+        return false;
+    }
+
+    SceneRenderSettings settings = sceneRenderSettings();
+    nlohmann::json snapshot = mSerializer.toJson(scene(), &settings);
+    if (snapshot.is_null())
+    {
+        Log::error("EditorApplication: could not snapshot the scene before editing a prefab");
+        toasts().error("Could not put the scene aside");
+        return false;
+    }
+
+    // Read before buildDefaultScene() below moves it to the origin.
+    const glm::vec3 cursorBeforeEntry = mCursor3D;
+
+    Scene* temporary = new Scene();
+    replaceScene(temporary);
+    // Without a camera and a light the viewport has nothing to render and
+    // the prefab editor opens on a black rectangle. Same default rig a new
+    // scene gets, for the same reason.
+    buildDefaultScene();
+
+    SceneLoadResult result;
+    GameObject* object = prefab.instantiate(scene(), nullptr, result);
+    for (const SceneDiagnostic& diagnostic : result.diagnostics)
+        Log::warning("EditorApplication: edit prefab - %s: %s", diagnostic.jsonPath.c_str(),
+                     diagnostic.message.c_str());
+    if (!object)
+    {
+        // The temporary scene is already installed, so the failure has to
+        // undo itself: rebuild the real scene from the snapshot that was
+        // taken moments ago rather than leaving the user in an empty scene.
+        Scene* restored = new Scene();
+        SceneLoadResult restoreResult;
+        SceneRenderSettings restoreSettings = sceneRenderSettings();
+        if (mSerializer.fromJson(snapshot, *restored, restoreResult, &restoreSettings))
+            replaceScene(restored);
+        else
+            delete restored;
+        mCursor3D = cursorBeforeEntry;
+        toasts().error("Could not instantiate " + FileSystem::fileName(path));
+        return false;
+    }
+
+    // instantiate() only queues the new objects; nothing below the root is
+    // walkable until the Scene's add flush has run.
+    scene().update(0.0f);
+    object->setPosition(glm::vec3(0.0f));
+
+    mEditingPrefab = true;
+    mEditedPrefabPath = path;
+    mEditedPrefabFile = file;
+    mEditedPrefabRoot = object->id();
+    mPrefabSceneSnapshot = std::move(snapshot);
+    mPrefabReturnScenePath = mScenePath;
+    mPrefabReturnDirty = mDirty;
+    // buildDefaultScene() above put the cursor back at the origin for the
+    // temporary scene. Where it sat in the real one is the user's, and the
+    // next Instantiate there has to land on it again.
+    mPrefabReturnCursor3D = cursorBeforeEntry;
+    mPrefabReturnUndoStates = std::move(mUndoStates);
+    mPrefabReturnUndoPosition = mUndoPosition;
+    mUndoStates.clear();
+    mUndoPosition = 0;
+
+    // The temporary scene is not the file in mScenePath, and autosave writes
+    // over mScenePath whenever mDirty stands: leaving either set would save
+    // the prefab's temporary scene over the user's scene file.
+    mScenePath.clear();
+    mDirty = false;
+    mAutoSaveTimer = 0.0f;
+
+    mSelection.select(mEditedPrefabRoot);
+    mViewMode = ViewMode::Scene;
+    ImGui::SetWindowFocus(kViewportWindow);
+    return true;
+}
+
+void EditorApplication::closePrefabEditor(bool save)
+{
+    if (!mEditingPrefab)
+        return;
+
+    // Captured before the scene is swapped: the object lives in the scene
+    // that is about to be destroyed.
+    Prefab prefab;
+    bool written = false;
+    if (save)
+    {
+        GameObject* object = scene().findGameObject(mEditedPrefabRoot);
+        if (!object)
+        {
+            Log::error("EditorApplication: the prefab root is gone, nothing was written");
+            toasts().error("Nothing left to save into " +
+                           FileSystem::fileName(mEditedPrefabPath));
+        }
+        else if (Prefab::wouldContainItself(*object, mEditedPrefabPath))
+        {
+            // Instantiating the prefab being edited inside itself: every
+            // later open would nest one more copy. Refused before writing,
+            // and the mode stays open so the offending child can be removed.
+            Log::error("EditorApplication: '%s' contains an instance of itself",
+                       mEditedPrefabPath.c_str());
+            toasts().error(FileSystem::fileName(mEditedPrefabPath) +
+                           " contains an instance of itself");
+            return;
+        }
+        else if (!prefab.saveToFile(mEditedPrefabFile, *object))
+        {
+            Log::error("EditorApplication: could not write prefab '%s'",
+                       mEditedPrefabFile.c_str());
+            toasts().error("Could not write " + FileSystem::fileName(mEditedPrefabPath));
+            return;
+        }
+        else
+            written = true;
+    }
+
+    Scene* restored = new Scene();
+    SceneLoadResult result;
+    SceneRenderSettings settings = sceneRenderSettings();
+    if (!mSerializer.fromJson(mPrefabSceneSnapshot, *restored, result, &settings))
+    {
+        // Same reasoning as Stop's: the snapshot came from this serializer,
+        // so a failure here is a bug in the round trip, and dropping the
+        // user into an empty scene would hide it while losing their work.
+        Log::error("EditorApplication: could not restore the scene, staying in the prefab editor");
+        delete restored;
+        return;
+    }
+    replaceScene(restored);
+
+    mEditingPrefab = false;
+    mPrefabSceneSnapshot = nlohmann::json();
+    mScenePath = mPrefabReturnScenePath;
+    mDirty = mPrefabReturnDirty;
+    mCursor3D = mPrefabReturnCursor3D;
+    mPrefabReturnScenePath.clear();
+    mUndoStates = std::move(mPrefabReturnUndoStates);
+    mUndoPosition = mPrefabReturnUndoPosition;
+    mPrefabReturnUndoStates.clear();
+    mPrefabReturnUndoPosition = 0;
+    mAutoSaveTimer = 0.0f;
+
+    const std::string path = mEditedPrefabPath;
+    mEditedPrefabPath.clear();
+    mEditedPrefabFile.clear();
+    mEditedPrefabRoot = 0;
+
+    if (!written)
+    {
+        toasts().success("Closed " + FileSystem::fileName(path) + " without saving");
+        return;
+    }
+
+    // Only now: propagate() rebuilds the instances of the scene it is given,
+    // and until replaceScene() above ran, that scene was the temporary one.
+    // saveToFile() left the on-disk path on the document; the instances are
+    // marked with the search-path-relative one.
+    //
+    prefab.setPath(path);
+
+    // Counted before anything is rebuilt so the undo step is only recorded
+    // when there is something to undo: a prefab with no instances in the
+    // scene must leave the history, and the dirty flag, exactly as the scene
+    // had them - editing that prefab changed a file, not the scene.
+    std::vector<GameObject*> instances;
+    Prefab::findInstances(scene(), path, instances);
+    if (instances.empty())
+    {
+        toasts().success("Saved " + FileSystem::fileName(path) + ", no instances in the scene");
+        return;
+    }
+
+    // Recorded onto the restored history, so the rebuild is one undo step of
+    // the real scene like any other Apply. Undoing it puts the instances
+    // back; the file stays written, exactly as with Apply to Prefab.
+    recordUndo();
+    SceneLoadResult propagateResult;
+    const usize rebuilt = prefab.propagate(scene(), nullptr, propagateResult);
+    for (const SceneDiagnostic& diagnostic : propagateResult.diagnostics)
+        Log::warning("EditorApplication: prefab editor propagate - %s: %s",
+                     diagnostic.jsonPath.c_str(), diagnostic.message.c_str());
+    markDirty();
+    toasts().success("Saved " + FileSystem::fileName(path) + ", updated " +
+                     std::to_string(rebuilt) + (rebuilt == 1 ? " instance" : " instances"));
+}
+
 void EditorApplication::restoreMeshEdit(const UndoState& state)
 {
     if (!state.hasMeshEdit)
@@ -681,6 +1063,13 @@ bool EditorApplication::loadScene(const std::string& path, bool addToProject)
         return false;
     }
     mLastDiagnostics = result.diagnostics;
+    // The scene came from SceneManager, which builds a plain runtime Scene
+    // and knows nothing about an editor - every other path that installs one
+    // here goes through replaceScene(), which marks it. Without this an
+    // opened scene simulates while it is being edited: agents steer and
+    // bodies fall the moment the file is loaded, and Play starts from
+    // wherever they drifted to rather than from what was authored.
+    scene().setRunningInEditor(true);
     mSelection.clear();
     scene().rebuildStaticIndex();
     mScenePath = path;
@@ -733,6 +1122,11 @@ bool EditorApplication::saveScene()
 void EditorApplication::play()
 {
     if (mPlaying)
+        return;
+    // The button is disabled while a prefab is open, so this is the guard
+    // for every other route in (a shortcut, a panel). Playing the temporary
+    // scene would leave two suspended scenes to restore in the right order.
+    if (mEditingPrefab)
         return;
     SceneRenderSettings settings = sceneRenderSettings();
     mEditSnapshot = mSerializer.toJson(scene(), &settings);
@@ -907,6 +1301,35 @@ std::string EditorApplication::assetBrowserRoot() const
 {
     return mProjectAssetSearchPath.empty() ? std::string(RADION_ASSET_DIR)
                                            : mProjectAssetSearchPath;
+}
+
+std::string EditorApplication::assetRelativePath(const std::string& absolute) const
+{
+    std::vector<std::string> roots;
+    roots.push_back(assetBrowserRoot());
+    roots.emplace_back(RADION_ASSET_DIR);
+    for (const std::string& path : mExtraSearchPaths)
+        roots.push_back(path);
+
+    const std::filesystem::path normalized =
+        std::filesystem::path(absolute).lexically_normal();
+    for (const std::string& root : roots)
+    {
+        if (root.empty())
+            continue;
+        std::error_code error;
+        const std::filesystem::path relative = std::filesystem::relative(
+            normalized, std::filesystem::path(root).lexically_normal(), error);
+        if (error || relative.empty())
+            continue;
+        // A path std::filesystem::relative() answers with a leading ".." is
+        // not under `root` at all - that is how far away it is, not a match.
+        const std::string result = relative.generic_string();
+        if (result.rfind("..", 0) == 0)
+            continue;
+        return result;
+    }
+    return std::string();
 }
 
 void EditorApplication::browseAddSearchPath()
@@ -1357,7 +1780,10 @@ void EditorApplication::drawMainMenuBar()
         return;
     // Disabled during Play - editing the snapshot Stop will discard anyway
     // is not useful, and New/Open would abandon Play silently otherwise.
-    ImGui::BeginDisabled(mPlaying);
+    // Same during a prefab edit: Save there would write the temporary scene
+    // over the user's scene file, and New/Open would leave a parked scene
+    // nothing can ever restore.
+    ImGui::BeginDisabled(mPlaying || mEditingPrefab);
     if (ImGui::BeginMenu("Project"))
     {
         if (ImGui::MenuItem("New Project..."))
@@ -1463,6 +1889,10 @@ void EditorApplication::drawMainMenuBar()
             ImGui::EndMenu();
         }
     }
+    // Switching scenes from here while a prefab is open would install a
+    // third scene over the temporary one and leave the parked snapshot with
+    // nothing to come back to.
+    ImGui::BeginDisabled(mEditingPrefab);
     if (ImGui::BeginMenu("Scenes"))
     {
         if (ImGui::MenuItem("New Scene", "Ctrl+N", false, !mProjectRoot.empty()))
@@ -1478,6 +1908,7 @@ void EditorApplication::drawMainMenuBar()
             ImGui::TextDisabled("Open or create a project to manage scenes.");
         ImGui::EndMenu();
     }
+    ImGui::EndDisabled();
     if (ImGui::BeginMenu("Run"))
     {
         const bool hasTarget = !mProjectManifest.empty() || !mScenePath.empty();
@@ -1533,11 +1964,17 @@ void EditorApplication::drawMainMenuBar()
                              ImGui::GetStyle().ItemSpacing.x * 4.0f +
                              ImGui::GetStyle().FramePadding.x * 6.0f;
     ImGui::SetCursorPosX((ImGui::GetWindowWidth() - buttonsWidth) * 0.5f);
-    ImGui::BeginDisabled(mPlaying);
+    ImGui::BeginDisabled(mPlaying || mEditingPrefab);
     if (ImGui::Button(ICON_MDI_PLAY))
         play();
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Play");
+    // AllowWhenDisabled so the reason the button is greyed out is reachable
+    // from the button itself - a disabled control with no explanation is
+    // what sends the user looking for a broken editor.
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip(mEditingPrefab
+                              ? "Play is unavailable while a prefab is open for editing.\n"
+                                "Close the prefab editor to get the scene back."
+                              : "Play");
     ImGui::EndDisabled();
     ImGui::SameLine();
     const bool hasRunTarget = !mProjectManifest.empty() || !mScenePath.empty();
@@ -1861,7 +2298,11 @@ void EditorApplication::runFrame(f32 deltaTime)
         mSubmeshSelection.object = 0;
         mSubmeshSelection.indices.clear();
     }
-    if (mDirty && !mScenePath.empty() && !mPlaying)
+    // mScenePath is cleared while a prefab is being edited, so this could
+    // not fire anyway - stated as well as arranged, because "the temporary
+    // scene is never written over the user's scene file" is the invariant,
+    // not the empty string that currently enforces it.
+    if (mDirty && !mScenePath.empty() && !mPlaying && !mEditingPrefab)
     {
         mAutoSaveTimer += deltaTime;
         if (mAutoSaveTimer >= kAutoSaveInterval)
@@ -1931,7 +2372,7 @@ void EditorApplication::runFrame(f32 deltaTime)
     {
         mSettingsSaveTimer = 0.0f;
         mSettings.cursor3D = mCursor3D;
-        mSettings.viewMode = mViewMode == ViewMode::Game ? 1 : 0;
+        mSettings.viewMode = storedViewMode();
         storeRuntimeDebugSettings();
         for (EditorPanel* panel : mPanels)
             mSettings.panelOpen[panel->title()] = panel->active();

@@ -50,7 +50,44 @@ private:
         int segmentsB = 0;
     };
 
+    // One GameObject reference field: the current target's name, a drop
+    // surface, an eyedropper that routes the next Hierarchy click here, and
+    // a clear button. `requesterKey` separates two fields drawn in the same
+    // frame - the address of the field's own component, so it stays the same
+    // across redraws while the ImGui id stack around it does not.
+    //
+    // Returns the object the user offered (dropped or picked) without
+    // touching anything: the caller checks it carries the component it needs
+    // and does the recordUndo()/assign/markDirty() itself. `cleared` is set
+    // when the clear button was pressed instead.
+    GameObject* drawObjectReferenceSlot(const char* label, const void* requesterKey,
+                                        GameObject* current, const char* emptyHint,
+                                        bool& cleared);
+
+    // Target slot shared by Orbit and Maya - both orbit a GameObject, falling
+    // back to a fixed world-space point when none is set. Returns true if the
+    // target changed.
+    bool drawOrbitTargetSlot(const void* requesterKey, GameObject*& target,
+                             glm::vec3& targetPoint);
+
     void drawHeader(GameObject& object);
+
+    // The prefab row at the top of the header, when the inspected object is
+    // an instance. Apply and Revert destroy and recreate the object being
+    // inspected, so the button only records what was pressed: acting on it
+    // here would leave drawTransform()/drawComponentList() below reading
+    // freed memory. Run at the top of the next onImGui() instead.
+    enum class PrefabAction : u8
+    {
+        None,
+        Apply,
+        Revert,
+        Break
+    };
+    void drawPrefabLink(GameObject& object);
+    void runPendingPrefabAction();
+    PrefabAction mPendingPrefabAction = PrefabAction::None;
+    u64 mPendingPrefabObject = 0;
     void drawTransform(GameObject& object);
     void drawComponentList(GameObject& object);
     void drawMeshRenderer(GameObject& object, class MeshRenderer& renderer);
@@ -76,6 +113,9 @@ private:
     void drawJointComponent(GameObject& object, Physics::Joint& joint);
     void drawWaypointsComponent(GameObject& object, class Waypoints& waypoints);
     void drawNavMeshSurfaceComponent(GameObject& object, class NavMeshSurface& surface);
+    void drawAgentComponent(class Agent& agent);
+    void drawAgentBehaviors(class Agent& agent);
+    void drawObstacleComponent(class Obstacle& obstacle);
     void drawZenBehaviourComponent(GameObject& object, class ZenBehaviour& behaviour);
     void drawZenBehaviourProperties(class ZenBehaviour& behaviour);
     void resetPrimitiveSettings(PrimitiveKind kind);

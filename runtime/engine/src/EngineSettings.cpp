@@ -317,6 +317,9 @@ bool EngineSettings::load(Engine& engine, const std::string& filename)
         read(*node, "showPhysicsContacts", engine.debugShowPhysicsContacts);
         read(*node, "showPhysicsJoints", engine.debugShowPhysicsJoints);
         read(*node, "showAIObstacles", engine.debugShowAIObstacles);
+        read(*node, "showAIContainment", engine.debugShowAIContainment);
+        read(*node, "showAIAgents", engine.debugShowAIAgents);
+        read(*node, "showAIBehaviorForces", engine.debugShowAIBehaviorForces);
         if (Lighting* lighting = engine.lighting())
             read(*node, "lightingTiles", lighting->debugTiles);
     }
@@ -375,6 +378,9 @@ bool EngineSettings::save(const Engine& engine, const std::string& filename)
     root["debug"]["showPhysicsContacts"] = engine.debugShowPhysicsContacts;
     root["debug"]["showPhysicsJoints"] = engine.debugShowPhysicsJoints;
     root["debug"]["showAIObstacles"] = engine.debugShowAIObstacles;
+    root["debug"]["showAIContainment"] = engine.debugShowAIContainment;
+    root["debug"]["showAIAgents"] = engine.debugShowAIAgents;
+    root["debug"]["showAIBehaviorForces"] = engine.debugShowAIBehaviorForces;
     root["post"] = writePost(mutableEngine.postProcess());
     root["sky"] = writeSky(mutableEngine.sky());
 

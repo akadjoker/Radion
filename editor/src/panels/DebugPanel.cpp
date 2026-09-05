@@ -231,6 +231,36 @@ void DebugPanel::drawAIDebugSection()
     if (engine.debugShowAIObstacles && scene.obstacleCount() == 0)
         ImGui::TextDisabled("  no Obstacle components in this scene");
 
+    ImGui::Checkbox("Draw containment spheres", &engine.debugShowAIContainment);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Every agent's Stay Within Sphere Behavior as a wireframe sphere at "
+                          "the centre and radius that behavior holds, plus a line back to the "
+                          "centre while the agent is outside it and being pushed back.");
+    if (engine.debugShowAIContainment && scene.agentCount() == 0)
+        ImGui::TextDisabled("  no Agent components in this scene");
+    else if (engine.debugShowAIContainment && scene.agentContainmentCount() == 0)
+        ImGui::TextDisabled("  no agent in this scene has a Stay Within Sphere Behavior");
+
+    ImGui::Checkbox("Draw agents", &engine.debugShowAIAgents);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Every live agent: a sphere at its own radius, a flat circle at its "
+                          "sense range, and a yellow arrow along its velocity, the arrow's "
+                          "length proportional to speed.");
+    if (engine.debugShowAIAgents && scene.agentCount() == 0)
+        ImGui::TextDisabled("  no Agent components in this scene");
+
+    ImGui::Checkbox("Draw behavior forces", &engine.debugShowAIBehaviorForces);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("One arrow per behavior, from the agent, for the share that behavior "
+                          "alone added to the desired move - colour by slot, matching the "
+                          "Inspector's behavior list. The contributions only exist while this "
+                          "is on, so nothing draws until the next update, and nothing is drawn "
+                          "at all outside Play, where agents do not step.");
+    if (engine.debugShowAIBehaviorForces && scene.agentCount() == 0)
+        ImGui::TextDisabled("  no Agent components in this scene");
+    else if (engine.debugShowAIBehaviorForces && scene.runningInEditor())
+        ImGui::TextDisabled("  agents only step in Play - nothing to draw yet");
+
     ImGui::Separator();
 }
 

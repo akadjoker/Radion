@@ -355,6 +355,13 @@ public:
     // debugDrawObstacles(), same family as the physics flags above. The
     // selected object's own Obstacle draws regardless, in ViewportPanel.cpp.
     bool debugShowAIObstacles = false;
+    bool debugShowAIContainment = false;
+    bool debugShowAIAgents = false;
+    // Unlike its neighbours this one is not free while it draws: the
+    // per-behavior contributions it shows do not survive Agent::update(),
+    // so it also arms Agent::recordBehaviorContributions() for the next
+    // pass. See Scene::debugDrawAgentBehaviorForces().
+    bool debugShowAIBehaviorForces = false;
 
 private:
     struct GifRecorder;
