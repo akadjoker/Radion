@@ -23,9 +23,10 @@ struct WaypointNode
 };
 
 // A whole waypoint graph on one GameObject, instead of one object per point.
-// The editor adds/drags points on it directly; a demo reads it back and
-// feeds AI::WaypointNetwork, which is the runtime structure A* actually
-// searches - this component is the authored source, not the search itself.
+// The editor adds/drags points on it directly; the Scene reads it back into
+// AI::WaypointNetwork, which is the runtime structure A* actually searches -
+// this component is the authored source, not the search itself. A caller
+// wanting its own network can still build one from these nodes by hand.
 class Waypoints final : public Component
 {
 public:
@@ -60,12 +61,19 @@ public:
     // a connected graph; hand-editing after it is expected.
     void autoLink(f32 radius);
 
+    // Bumped by every mutator above. Scene::waypointNetwork() compares it
+    // against the revision its cached graph was built from, so an edit is
+    // picked up without the graph being rebuilt to find out whether it had
+    // to be.
+    u32 revision() const;
+
 private:
     friend class GameObject;
 
     Waypoints();
 
     std::vector<WaypointNode> mPoints;
+    u32 mRevision = 1;
 };
 
 } // namespace Radion

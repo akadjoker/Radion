@@ -84,11 +84,24 @@ public:
         return mOwner;
     }
 
+    // What this behavior alone added to the owner's desired move on the last
+    // pass Agent::recordBehaviorContributions() was armed for, and a stale
+    // value (or zero) otherwise. Every behavior accumulates into the one
+    // shared Agent::desiredMoveVector(), so the individual share exists
+    // nowhere else once the loop is over - it has to be captured as a delta
+    // around each iterate() call, which Agent::update() only pays for while
+    // the debug view is on.
+    const glm::vec3& lastContribution() const
+    {
+        return mLastContribution;
+    }
+
 private:
     friend class Radion::Agent;
 
     float mGain = 1.0f;
     Radion::Agent* mOwner = nullptr;
+    glm::vec3 mLastContribution = glm::vec3(0.0f);
 };
 
 // Push away from the closest visible group member when inside the separation

@@ -55,8 +55,10 @@ public:
     explicit NavMeshBehavior(const NavMesh* navMesh = nullptr);
     NavMeshBehavior(const NavMesh* navMesh, const Settings& settings);
 
-    // The resolved source (Fase 5 finds it from the scene's NavMeshSurface,
-    // or the inspector picks one); create() alone never has one.
+    // Optional override. Left null - which is what create() produces - the
+    // behavior takes the scene's own surface (Scene::navMesh(), the first
+    // live baked NavMeshSurface) at every iterate(), so a behavior added in
+    // the inspector navigates without anything being wired by hand.
     void setNavMesh(const NavMesh* navMesh)
     {
         mNavMesh = navMesh;
@@ -110,7 +112,7 @@ private:
         bool onSurface = false;
     };
 
-    void constrainToSurface(Radion::Agent& entity, Route& route);
+    void constrainToSurface(Radion::Agent& entity, Route& route, const NavMesh& navMesh);
     void applyAvoidance(Radion::Agent& entity);
 
     const NavMesh* mNavMesh;

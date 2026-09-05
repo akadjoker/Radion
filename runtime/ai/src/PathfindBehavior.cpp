@@ -105,9 +105,20 @@ void PathfindBehavior::setParamVec3(u32 index, const glm::vec3& value)
 void PathfindBehavior::iterate(float timeDelta, Agent& entity)
 {
     Agent& squadmate = entity;
-    WaypointNetwork* network = mSettings.waypointNetwork;
+    // An explicit Settings::waypointNetwork wins; otherwise fall back to the
+    // graph the Scene builds from the level's Waypoints component, so a
+    // behavior added in the inspector routes without anything being wired by
+    // hand.
+    const WaypointNetwork* network = mSettings.waypointNetwork;
     if (!network)
-        return;
+    {
+        Scene* scene = entity.scene();
+        if (!scene)
+            return;
+        network = scene->waypointNetwork();
+        if (!network)
+            return;
+    }
 
     Path& path = squadmate.path();
     WaypointID wpID = squadmate.nextWaypoint();

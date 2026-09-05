@@ -39,7 +39,10 @@ public:
         // search per agent per frame, precisely when the search is failing.
         float repathInterval = 0.35f;
         glm::vec3 upVector = glm::vec3(0.0f, 1.0f, 0.0f);
-        WaypointNetwork* waypointNetwork = nullptr; // non-owning
+        // Optional override, non-owning. Left null the behavior searches the
+        // graph the Scene builds from the level's Waypoints component
+        // (Scene::waypointNetwork()).
+        WaypointNetwork* waypointNetwork = nullptr;
         // Line-of-sight functor used for the goal short-circuit. Supply one to
         // feed real LOS results, or nullptr for "always visible".
         const WaypointVisibility* visibility = nullptr;

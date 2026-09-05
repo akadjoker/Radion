@@ -17,6 +17,7 @@ u32 Waypoints::addPoint(const glm::vec3& localPosition, f32 radius)
     node.position = localPosition;
     node.radius = radius;
     mPoints.push_back(node);
+    ++mRevision;
     return static_cast<u32>(mPoints.size() - 1);
 }
 
@@ -39,11 +40,13 @@ void Waypoints::removePoint(u32 index)
                 --link;
         }
     }
+    ++mRevision;
 }
 
 void Waypoints::clear()
 {
     mPoints.clear();
+    ++mRevision;
 }
 
 usize Waypoints::pointCount() const
@@ -58,19 +61,31 @@ const WaypointNode& Waypoints::point(u32 index) const
 
 WaypointNode& Waypoints::point(u32 index)
 {
+    // Handing out a mutable node is handing out an edit, and nothing tells
+    // us whether the caller took it - so it counts as one.
+    ++mRevision;
     return mPoints[index];
 }
 
 void Waypoints::setPointPosition(u32 index, const glm::vec3& localPosition)
 {
-    if (index < mPoints.size())
-        mPoints[index].position = localPosition;
+    if (index >= mPoints.size())
+        return;
+    mPoints[index].position = localPosition;
+    ++mRevision;
 }
 
 void Waypoints::setPointRadius(u32 index, f32 radius)
 {
-    if (index < mPoints.size())
-        mPoints[index].radius = glm::max(radius, 0.0f);
+    if (index >= mPoints.size())
+        return;
+    mPoints[index].radius = glm::max(radius, 0.0f);
+    ++mRevision;
+}
+
+u32 Waypoints::revision() const
+{
+    return mRevision;
 }
 
 glm::vec3 Waypoints::worldPosition(u32 index) const
@@ -100,6 +115,7 @@ bool Waypoints::link(u32 a, u32 b)
     // Stored once, on the lower index - a two-way edge kept in one place
     // cannot fall out of sync with itself.
     mPoints[glm::min(a, b)].links.push_back(glm::max(a, b));
+    ++mRevision;
     return true;
 }
 
@@ -112,6 +128,7 @@ bool Waypoints::unlink(u32 a, u32 b)
     if (found == links.end())
         return false;
     links.erase(found);
+    ++mRevision;
     return true;
 }
 
@@ -119,6 +136,7 @@ void Waypoints::clearLinks()
 {
     for (WaypointNode& node : mPoints)
         node.links.clear();
+    ++mRevision;
 }
 
 void Waypoints::autoLink(f32 radius)
@@ -132,6 +150,7 @@ void Waypoints::autoLink(f32 radius)
             if (glm::dot(delta, delta) <= radiusSquared)
                 mPoints[i].links.push_back(j);
         }
+    ++mRevision;
 }
 
 } // namespace Radion

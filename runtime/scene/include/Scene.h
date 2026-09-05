@@ -39,7 +39,9 @@ class Joint;
 
 namespace Radion::AI
 {
+class NavMesh;
 class Obstacle;
+class WaypointNetwork;
 }
 
 namespace Radion
@@ -48,7 +50,9 @@ namespace Radion
 class Agent;
 class Color;
 class Engine;
+class NavMeshSurface;
 class Obstacle;
+class Waypoints;
 
 // Implements ShadowCasterSource (RenderList.h) so a render/ technique -
 // ShadowPass, Lighting - can ask for a shadow view's caster list without
@@ -235,10 +239,55 @@ public:
         return mObstacleComponents.size();
     }
     void debugDrawObstacles() const;
+    // Every live agent's own extent: radius, senseRange and a velocity
+    // arrow.
+    void debugDrawAgents() const;
+    // The StayWithinSphereBehavior bounds of every live agent that has one,
+    // as a wireframe sphere at the behavior's own centre - the containment
+    // is a pair of numbers on a behavior and invisible without this.
+    void debugDrawAgentContainment() const;
+    // One arrow per behavior, from the agent, for the share that behavior
+    // alone added to the desired move. Arms
+    // Agent::setRecordBehaviorContributions() for the next update; the
+    // first frame after switching it on therefore draws nothing.
+    void debugDrawAgentBehaviorForces() const;
+    // How many live agents carry a StayWithinSphereBehavior, for the panel
+    // that has to say when a switched-on view has nothing to show.
+    usize agentContainmentCount() const;
     // Shared by debugDrawObstacles() (every Obstacle, behind a flag) and the
     // editor's selected-object view (Collider's own ViewportPanel.cpp block
     // is this method's model) - static because it only reads `obstacle`.
     static void debugDrawObstacleShape(const Obstacle& obstacle, Color color);
+
+    // The AI::NavMesh every NavMeshBehavior reads by default
+    // (Agent::scene()->navMesh()).
+    void addNavMeshSurface(NavMeshSurface& surface);
+    void removeNavMeshSurface(NavMeshSurface& surface);
+    const std::vector<NavMeshSurface*>& navMeshSurfaces() const
+    {
+        return mNavMeshSurfaces;
+    }
+    // The first live, already baked surface, or null. Not cached: a bake, a
+    // load and an `active` toggle all change the answer without announcing
+    // it, so the list - one or two entries in any scene - is walked instead
+    // of being mirrored into a field three separate hooks would have to keep
+    // honest.
+    const AI::NavMesh* navMesh() const;
+
+    // The AI::WaypointNetwork every PathfindBehavior reads by default
+    // (Agent::scene()->waypointNetwork()).
+    void addWaypoints(Waypoints& waypoints);
+    void removeWaypoints(Waypoints& waypoints);
+    const std::vector<Waypoints*>& waypointComponents() const
+    {
+        return mWaypointComponents;
+    }
+    // The searchable graph built from the first live Waypoints component,
+    // or null while there is none. Unlike the obstacle group this one is
+    // cached: building it allocates a Waypoint per node and fills a hash
+    // map, so it is rebuilt only when the authored graph or its owner's
+    // transform actually changed (Waypoints::revision()).
+    const AI::WaypointNetwork* waypointNetwork() const;
 
     void setGravity(const glm::vec3& gravity);
     const glm::vec3& gravity() const
@@ -563,6 +612,10 @@ private:
     void componentAdded(Component* component);
     void componentRemoved(Component* component);
     void compactComponentLists();
+    // Discards mWaypointNetwork and rebuilds it from `source`, whose nodes
+    // are baked through the owner's world transform - A* searches in world
+    // space while the component authors in local space.
+    void rebuildWaypointNetwork(const Waypoints& source) const;
     void debugFlagsChanged(GameObject* object, u32 previousFlags);
     void flushChanges();
     void queueDynamicBoundsUpdate(GameObject* object);
@@ -841,6 +894,18 @@ private:
     // and is what the avoidance behaviors read.
     std::vector<Obstacle*> mObstacleComponents;
     std::vector<AI::Obstacle*> mObstacleGroup;
+
+    std::vector<NavMeshSurface*> mNavMeshSurfaces;
+
+    // Every Waypoints component attached, and the graph A* actually searches,
+    // built from the first live one. Owned; the source and revision it was
+    // built from are kept so waypointNetwork() can tell a stale cache from a
+    // current one without rebuilding to find out.
+    std::vector<Waypoints*> mWaypointComponents;
+    mutable AI::WaypointNetwork* mWaypointNetwork = nullptr;
+    mutable const Waypoints* mWaypointNetworkSource = nullptr;
+    mutable u32 mWaypointNetworkRevision = 0;
+    mutable glm::mat4 mWaypointNetworkTransform = glm::mat4(1.0f);
 
     std::vector<GameObject*> mDebugObjects;
     std::vector<PendingAdd> mPendingAdd;

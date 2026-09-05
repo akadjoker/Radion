@@ -99,7 +99,18 @@ void NavMeshBehavior::setParamVec3(u32 index, const glm::vec3& value)
 
 void NavMeshBehavior::iterate(float timeDelta, Agent& entity)
 {
-    if (!mNavMesh || !mNavMesh->valid())
+    // An explicit setNavMesh() wins; otherwise fall back to whatever surface
+    // the Scene has baked - the caller no longer has to hand the behavior a
+    // NavMesh for the common case of one NavMeshSurface in the level.
+    const NavMesh* navMesh = mNavMesh;
+    if (!navMesh)
+    {
+        Scene* scene = entity.scene();
+        if (!scene)
+            return;
+        navMesh = scene->navMesh();
+    }
+    if (!navMesh || !navMesh->valid())
         return;
 
     Route& route = mRoute;
@@ -112,7 +123,7 @@ void NavMeshBehavior::iterate(float timeDelta, Agent& entity)
     // rather than merely unlikely, since a route only ever suggests a
     // direction and cutting a corner or being shoved by avoidance leaves it
     // on its own.
-    constrainToSurface(entity, route);
+    constrainToSurface(entity, route, *navMesh);
 
     const glm::vec3 position = entity.position();
     const glm::vec3 goal = entity.goal();
@@ -146,7 +157,7 @@ void NavMeshBehavior::iterate(float timeDelta, Agent& entity)
     {
         route.sinceRepath = 0.0f;
         std::vector<glm::vec3> fresh;
-        if (mNavMesh->findPath(position, goal, fresh, mSettings.searchExtents) && fresh.size() > 1)
+        if (navMesh->findPath(position, goal, fresh, mSettings.searchExtents) && fresh.size() > 1)
         {
             route.corners = std::move(fresh);
             route.next = 1; // [0] is where the agent already stands
@@ -190,7 +201,7 @@ void NavMeshBehavior::iterate(float timeDelta, Agent& entity)
     applyAvoidance(entity);
 }
 
-void NavMeshBehavior::constrainToSurface(Agent& entity, Route& route)
+void NavMeshBehavior::constrainToSurface(Agent& entity, Route& route, const NavMesh& navMesh)
 {
     const glm::vec3 wanted = entity.position();
 
@@ -199,7 +210,7 @@ void NavMeshBehavior::constrainToSurface(Agent& entity, Route& route)
     if (!route.onSurface)
     {
         glm::vec3 snapped;
-        if (!mNavMesh->nearestPoint(wanted, snapped, mSettings.searchExtents))
+        if (!navMesh.nearestPoint(wanted, snapped, mSettings.searchExtents))
             return;
         route.surfacePosition = snapped;
         route.onSurface = true;
@@ -208,7 +219,7 @@ void NavMeshBehavior::constrainToSurface(Agent& entity, Route& route)
     }
 
     glm::vec3 slid;
-    if (!mNavMesh->moveAlongSurface(route.surfacePosition, wanted, slid, mSettings.searchExtents))
+    if (!navMesh.moveAlongSurface(route.surfacePosition, wanted, slid, mSettings.searchExtents))
     {
         // The last good position stopped being on the mesh - the surface was
         // rebuilt, or the agent was teleported. Re-acquire next pass.

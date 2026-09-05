@@ -6,11 +6,13 @@
 #include "Agent.h"
 #include "AssetManager.h"
 #include "AudioEngine.h"
+#include "Behavior.h"
 #include "DebugDraw3D.h"
 #include "FileSystem.h"
 #include "GPUCaps.h"
 #include "Log.h"
 #include "MaterialManager.h"
+#include "NavMeshSurface.h"
 #include "ObstacleComponent.h"
 #include "ParticleEffectPool.h"
 #include "GPUProfiler.h"
@@ -18,6 +20,8 @@
 #include "ScriptCache.h"
 #include "RenderList.h"
 #include "UiControls.h"
+#include "WaypointNetwork.h"
+#include "Waypoints.h"
 #include "collision/CollisionShape.h"
 #include "collision/Narrowphase.h"
 #include "dynamics/Joint.h"
@@ -545,7 +549,6 @@ void Scene::update(f32 deltaTime)
     // edited, not just while running (2b.2). Runs before AI update so this
     // same frame's ObstacleAvoidanceBehavior reads the current position.
     {
-        RADION_PROFILE_SCOPE("Obstacle transform sync");
         for (Obstacle* obstacle : mObstacleComponents)
             obstacle->pushOwnerTransform();
         // Nothing announces a component being switched off, so the live set
@@ -1045,7 +1048,6 @@ void Scene::updateOcclusionQueries(TargetHandle depthTarget, const glm::mat4& vi
     candidates.clear();
     candidates.reserve(mStaticHits.size());
     {
-        RADION_PROFILE_SCOPE("Occlusion poll+filter");
         u32 pending = 0;
         for (const SceneBVH::Hit& hit : mStaticHits)
         {
@@ -1158,7 +1160,6 @@ void Scene::updateOcclusionQueries(TargetHandle depthTarget, const glm::mat4& vi
     const BufferHandle results = mOcclusionResults[mOcclusionResultIndex];
 
     {
-        RADION_PROFILE_SCOPE("Occlusion draw");
         RADION_GPU_PROFILE_SCOPE("Occlusion draw");
         for (usize i = 0; i < candidates.size(); ++i)
         {
@@ -1172,7 +1173,6 @@ void Scene::updateOcclusionQueries(TargetHandle depthTarget, const glm::mat4& vi
 
     if (results.valid())
     {
-        RADION_PROFILE_SCOPE("Occlusion resolve");
         RADION_GPU_PROFILE_SCOPE("Occlusion resolve");
         const usize limit = glm::min(candidates.size(), usize(mOcclusionResultCapacity));
         for (usize i = 0; i < limit; ++i)
@@ -1745,7 +1745,10 @@ bool Scene::buildShadowList(RenderList& list, const glm::mat4& viewProjection, u
         landscape->submitShadow(list, object->globalTransform(), cameraPosition);
     }
 
-    list.sort();
+    // A shadow view (the cast-shadow filter) only ever draws Opaque and
+    // AlphaTest; reflection, refraction and probe captures pass filter 0 and
+    // draw everything.
+    list.sort((filter & MaterialCastShadow) != 0);
     return true;
 }
 
@@ -1821,6 +1824,12 @@ void Scene::componentAdded(Component* component)
         break;
     case ComponentType::Obstacle:
         addObstacle(*static_cast<Obstacle*>(component));
+        break;
+    case ComponentType::NavMeshSurface:
+        addNavMeshSurface(*static_cast<NavMeshSurface*>(component));
+        break;
+    case ComponentType::Waypoints:
+        addWaypoints(*static_cast<Waypoints*>(component));
         break;
     default:
         break;
@@ -1919,6 +1928,12 @@ void Scene::componentRemoved(Component* component)
         break;
     case ComponentType::Obstacle:
         removeObstacle(*static_cast<Obstacle*>(component));
+        break;
+    case ComponentType::NavMeshSurface:
+        removeNavMeshSurface(*static_cast<NavMeshSurface*>(component));
+        break;
+    case ComponentType::Waypoints:
+        removeWaypoints(*static_cast<Waypoints*>(component));
         break;
     default:
         break;
@@ -2479,6 +2494,11 @@ void Scene::clearAI()
             agent->mScene = nullptr;
     mAgents.clear();
     mAgentsDirty = false;
+    mNavMeshSurfaces.clear();
+    mWaypointComponents.clear();
+    delete mWaypointNetwork;
+    mWaypointNetwork = nullptr;
+    mWaypointNetworkSource = nullptr;
 }
 
 void Scene::addObstacle(Obstacle& obstacle)
@@ -2511,7 +2531,128 @@ void Scene::rebuildObstacleGroup()
         const GameObject* object = obstacle->owner();
         if (!obstacle->active() || (object && (!object->isActiveInHierarchy() || object->disposed())))
             continue;
-        mObstacleGroup.push_back(obstacle->obstacle());
+        const u32 count = obstacle->shapeCount();
+        for (u32 i = 0; i < count; ++i)
+            mObstacleGroup.push_back(obstacle->obstacle(i));
+    }
+}
+
+void Scene::addNavMeshSurface(NavMeshSurface& surface)
+{
+    if (std::find(mNavMeshSurfaces.begin(), mNavMeshSurfaces.end(), &surface) !=
+        mNavMeshSurfaces.end())
+        return;
+    mNavMeshSurfaces.push_back(&surface);
+}
+
+void Scene::removeNavMeshSurface(NavMeshSurface& surface)
+{
+    removePointer(mNavMeshSurfaces, &surface);
+}
+
+const AI::NavMesh* Scene::navMesh() const
+{
+    for (const NavMeshSurface* surface : mNavMeshSurfaces)
+    {
+        const GameObject* object = surface->owner();
+        if (!surface->active() || (object && (!object->isActiveInHierarchy() || object->disposed())))
+            continue;
+        if (!surface->built())
+            continue;
+        return &surface->navMesh();
+    }
+    return nullptr;
+}
+
+void Scene::addWaypoints(Waypoints& waypoints)
+{
+    if (std::find(mWaypointComponents.begin(), mWaypointComponents.end(), &waypoints) !=
+        mWaypointComponents.end())
+        return;
+    mWaypointComponents.push_back(&waypoints);
+}
+
+void Scene::removeWaypoints(Waypoints& waypoints)
+{
+    removePointer(mWaypointComponents, &waypoints);
+    if (mWaypointNetworkSource != &waypoints)
+        return;
+    delete mWaypointNetwork;
+    mWaypointNetwork = nullptr;
+    mWaypointNetworkSource = nullptr;
+}
+
+const AI::WaypointNetwork* Scene::waypointNetwork() const
+{
+    const Waypoints* source = nullptr;
+    for (const Waypoints* waypoints : mWaypointComponents)
+    {
+        const GameObject* object = waypoints->owner();
+        if (!waypoints->active() ||
+            (object && (!object->isActiveInHierarchy() || object->disposed())))
+            continue;
+        if (waypoints->pointCount() == 0)
+            continue;
+        source = waypoints;
+        break;
+    }
+    if (!source)
+        return nullptr;
+
+    const GameObject* object = source->owner();
+    const glm::mat4 transform = object ? object->globalTransform() : glm::mat4(1.0f);
+    if (mWaypointNetwork && mWaypointNetworkSource == source &&
+        mWaypointNetworkRevision == source->revision() &&
+        mWaypointNetworkTransform == transform)
+        return mWaypointNetwork;
+
+    rebuildWaypointNetwork(*source);
+    mWaypointNetworkSource = source;
+    mWaypointNetworkRevision = source->revision();
+    mWaypointNetworkTransform = transform;
+    return mWaypointNetwork;
+}
+
+void Scene::rebuildWaypointNetwork(const Waypoints& source) const
+{
+    delete mWaypointNetwork;
+    mWaypointNetwork = new AI::WaypointNetwork();
+
+    // Node index -> the id the network handed out; the links below are
+    // indices into the component and mean nothing to A*.
+    const u32 count = static_cast<u32>(source.pointCount());
+    std::vector<AI::WaypointID> ids(count, 0);
+    for (u32 i = 0; i < count; ++i)
+    {
+        AI::Waypoint* waypoint =
+            new AI::Waypoint(source.worldPosition(i), glm::quat(1.0f, 0.0f, 0.0f, 0.0f),
+                             source.point(i).radius);
+        ids[i] = waypoint->id();
+        if (!mWaypointNetwork->addWaypoint(waypoint))
+        {
+            delete waypoint;
+            ids[i] = 0;
+        }
+    }
+
+    for (u32 i = 0; i < count; ++i)
+    {
+        if (ids[i] == 0)
+            continue;
+        const WaypointNode& node = source.point(i);
+        for (u32 link : node.links)
+        {
+            if (link >= count || ids[link] == 0)
+                continue;
+            // A link is stored once on the lower index but means a two-way
+            // route, and the network's edges are directed.
+            AI::NetworkEdge forward;
+            forward.destination = ids[link];
+            mWaypointNetwork->findWaypoint(ids[i])->addEdge(forward);
+            AI::NetworkEdge backward;
+            backward.destination = ids[i];
+            mWaypointNetwork->findWaypoint(ids[link])->addEdge(backward);
+        }
     }
 }
 
@@ -3088,55 +3229,170 @@ void Scene::debugDrawObstacleShape(const Obstacle& obstacle, Color color)
     constexpr f32 kNormalArrowHead = 0.15f;
     constexpr f32 kPlaneHalfExtent = 1.0f; // finite 2m patch standing in for the infinite plane
 
-    const glm::vec3 position = object->globalPosition();
-    const glm::vec3 rightAxis = object->right();
-    const glm::vec3 upAxis = object->up();
-    const glm::vec3 forwardAxis = object->forward();
-    const glm::mat4 transform =
-        glm::translate(glm::mat4(1.0f), position) * glm::mat4_cast(object->globalRotation());
+    const glm::vec3 ownerPosition = object->globalPosition();
+    const glm::quat ownerRotation = object->globalRotation();
 
-    // Where the normal arrow(s) start from - the surface, not the centre, so
-    // it reads as pointing away from the shape rather than through it.
-    glm::vec3 arrowOrigin = position;
-
-    switch (obstacle.shape())
+    const u32 shapeCount = obstacle.shapeCount();
+    for (u32 shapeIndex = 0; shapeIndex < shapeCount; ++shapeIndex)
     {
-    case ObstacleShape::Sphere:
-        SphereShape(obstacle.radius()).debugDraw(transform, color);
-        // A sphere has no single face normal; the forward axis stands in as
-        // one sampled meridian, just to show which way seenFrom() points.
-        arrowOrigin = position + forwardAxis * obstacle.radius();
-        break;
-    case ObstacleShape::Box:
-        BoxShape(glm::vec3(obstacle.width(), obstacle.height(), obstacle.depth()) * 0.5f)
-            .debugDraw(transform, color);
-        break;
-    case ObstacleShape::Rectangle:
-    case ObstacleShape::Plane:
-    {
-        const f32 halfWidth =
-            obstacle.shape() == ObstacleShape::Plane ? kPlaneHalfExtent : obstacle.width() * 0.5f;
-        const f32 halfHeight =
-            obstacle.shape() == ObstacleShape::Plane ? kPlaneHalfExtent : obstacle.height() * 0.5f;
-        const glm::vec3 halfSide = rightAxis * halfWidth;
-        const glm::vec3 halfUp = upAxis * halfHeight;
-        const glm::vec3 corners[4] = {position - halfSide - halfUp, position + halfSide - halfUp,
-                                      position + halfSide + halfUp, position - halfSide + halfUp};
-        for (u32 i = 0; i < 4; ++i)
-            DebugDraw().line(corners[i], corners[(i + 1) % 4], color);
-        break;
-    }
-    }
+        const ObstacleShapeDesc& desc = obstacle.shapeDesc(shapeIndex);
+        // Same composition Obstacle::pushOwnerTransform() feeds the AI
+        // shapes, so what is drawn is where the steering actually is.
+        const glm::vec3 position = ownerPosition + ownerRotation * desc.offset;
+        const glm::quat rotation = ownerRotation * desc.rotation;
+        const glm::vec3 rightAxis = rotation * glm::vec3(1.0f, 0.0f, 0.0f);
+        const glm::vec3 upAxis = rotation * glm::vec3(0.0f, 1.0f, 0.0f);
+        const glm::vec3 forwardAxis = rotation * glm::vec3(0.0f, 0.0f, -1.0f);
+        const glm::mat4 transform =
+            glm::translate(glm::mat4(1.0f), position) * glm::mat4_cast(rotation);
 
-    // seenFrom() decides which side steers agents away and is invisible in
-    // the geometry above - the arrow(s) are the only place it shows.
-    const AI::ObstacleSeenFrom seenFrom = obstacle.seenFrom();
-    if (seenFrom != AI::ObstacleSeenFrom::Inside)
-        DebugDraw().arrow(arrowOrigin, arrowOrigin + forwardAxis * kNormalArrowLength, 0.0f,
-                          kNormalArrowHead, color);
-    if (seenFrom != AI::ObstacleSeenFrom::Outside)
-        DebugDraw().arrow(arrowOrigin, arrowOrigin - forwardAxis * kNormalArrowLength, 0.0f,
-                          kNormalArrowHead, color);
+        // Where the normal arrow(s) start from - the surface, not the centre,
+        // so it reads as pointing away from the shape rather than through it.
+        glm::vec3 arrowOrigin = position;
+
+        switch (desc.shape)
+        {
+        case ObstacleShape::Sphere:
+            SphereShape(desc.radius).debugDraw(transform, color);
+            // A sphere has no single face normal; the forward axis stands in
+            // as one sampled meridian, just to show which way seenFrom points.
+            arrowOrigin = position + forwardAxis * desc.radius;
+            break;
+        case ObstacleShape::Box:
+            BoxShape(glm::vec3(desc.width, desc.height, desc.depth) * 0.5f)
+                .debugDraw(transform, color);
+            break;
+        case ObstacleShape::Rectangle:
+        case ObstacleShape::Plane:
+        {
+            const f32 halfWidth =
+                desc.shape == ObstacleShape::Plane ? kPlaneHalfExtent : desc.width * 0.5f;
+            const f32 halfHeight =
+                desc.shape == ObstacleShape::Plane ? kPlaneHalfExtent : desc.height * 0.5f;
+            const glm::vec3 halfSide = rightAxis * halfWidth;
+            const glm::vec3 halfUp = upAxis * halfHeight;
+            const glm::vec3 corners[4] = {
+                position - halfSide - halfUp, position + halfSide - halfUp,
+                position + halfSide + halfUp, position - halfSide + halfUp};
+            for (u32 i = 0; i < 4; ++i)
+                DebugDraw().line(corners[i], corners[(i + 1) % 4], color);
+            break;
+        }
+        }
+
+        // seenFrom decides which side steers agents away and is invisible in
+        // the geometry above - the arrow(s) are the only place it shows.
+        if (desc.seenFrom != AI::ObstacleSeenFrom::Inside)
+            DebugDraw().arrow(arrowOrigin, arrowOrigin + forwardAxis * kNormalArrowLength, 0.0f,
+                              kNormalArrowHead, color);
+        if (desc.seenFrom != AI::ObstacleSeenFrom::Outside)
+            DebugDraw().arrow(arrowOrigin, arrowOrigin - forwardAxis * kNormalArrowLength, 0.0f,
+                              kNormalArrowHead, color);
+    }
+}
+
+void Scene::debugDrawAgents() const
+{
+    constexpr u32 kSegments = 20;
+    constexpr f32 kVelocityArrowScale = 0.35f;
+    constexpr f32 kVelocityArrowHead = 0.12f;
+    const Color bodyColor(80, 200, 220, 255);
+    const Color senseColor(60, 120, 140, 255);
+    const Color velocityColor(230, 230, 90, 255);
+
+    for (const Agent* agent : mAgents)
+    {
+        if (!agent || !agent->simulating())
+            continue;
+
+        const glm::vec3 position = agent->position();
+        // The body is a full wireframe sphere and the sense range only a
+        // ground circle: three more rings per agent, at the larger radius,
+        // is what turns a flock into an unreadable ball of lines.
+        DebugDraw().pointLightGizmo(position, agent->radius(), bodyColor, kSegments);
+        DebugDraw().circle(position, glm::vec3(1.0f, 0.0f, 0.0f), glm::vec3(0.0f, 0.0f, 1.0f),
+                           agent->senseRange(), kSegments, senseColor);
+
+        const glm::vec3& velocity = agent->velocity();
+        const f32 speed = glm::length(velocity);
+        if (speed > 0.0001f)
+            DebugDraw().arrow(position, position + velocity * kVelocityArrowScale, 0.0f,
+                              kVelocityArrowHead, velocityColor);
+    }
+}
+
+void Scene::debugDrawAgentContainment() const
+{
+    constexpr u32 kSegments = 32;
+    const Color sphereColor(90, 220, 120, 255);
+    const Color leashColor(220, 120, 90, 255);
+
+    for (const Agent* agent : mAgents)
+    {
+        if (!agent || !agent->simulating())
+            continue;
+        const AI::Behavior* behavior = agent->behavior(AI::BehaviorType::StayWithinSphere);
+        if (!behavior)
+            continue;
+        const AI::StayWithinSphereBehavior* sphere =
+            static_cast<const AI::StayWithinSphereBehavior*>(behavior);
+
+        const glm::vec3 center = sphere->sphereCenter();
+        const f32 radius = sphere->sphereRadius();
+        DebugDraw().pointLightGizmo(center, radius, sphereColor, kSegments);
+
+        // Which sphere belongs to which agent is the question as soon as two
+        // agents are contained differently, and a wireframe sphere on its
+        // own does not answer it. The leash only draws once the agent is
+        // outside, which is also the only moment the behavior does anything.
+        if (glm::distance(agent->position(), center) > radius)
+            DebugDraw().line(agent->position(), center, leashColor);
+    }
+}
+
+void Scene::debugDrawAgentBehaviorForces() const
+{
+    // What is drawn here was captured on the previous update, by the
+    // recording Agent::setRecordBehaviorContributions() arms - the caller
+    // that owns the flag arms it, since it is also the only one that knows
+    // when the view goes off again.
+    constexpr f32 kArrowScale = 4.0f;
+    constexpr f32 kArrowHead = 0.1f;
+    constexpr f32 kMinLength = 0.0001f;
+    // Indexed by behavior slot, so the same slot keeps its colour frame to
+    // frame and matches the order the inspector lists them in.
+    static const Color kBehaviorColors[8] = {
+        Color(240, 80, 80, 255),  Color(80, 240, 120, 255), Color(90, 150, 250, 255),
+        Color(250, 200, 70, 255), Color(220, 90, 240, 255), Color(70, 230, 230, 255),
+        Color(250, 140, 60, 255), Color(180, 180, 180, 255)};
+
+    for (const Agent* agent : mAgents)
+    {
+        if (!agent || !agent->simulating())
+            continue;
+        const glm::vec3 position = agent->position();
+        const usize count = agent->behaviorCount();
+        for (usize i = 0; i < count; ++i)
+        {
+            const AI::Behavior* behavior = agent->behaviorAt(i);
+            if (!behavior)
+                continue;
+            const glm::vec3& contribution = behavior->lastContribution();
+            if (glm::length(contribution) < kMinLength)
+                continue;
+            DebugDraw().arrow(position, position + contribution * kArrowScale, 0.0f, kArrowHead,
+                              kBehaviorColors[i % 8]);
+        }
+    }
+}
+
+usize Scene::agentContainmentCount() const
+{
+    usize count = 0;
+    for (const Agent* agent : mAgents)
+        if (agent && agent->simulating() && agent->behavior(AI::BehaviorType::StayWithinSphere))
+            ++count;
+    return count;
 }
 
 // ---------------------------------------------------------------- queries

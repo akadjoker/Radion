@@ -437,12 +437,18 @@ void CruisingBehavior::iterate(float timeDelta, Agent& entity)
     // smaller than the previous one (Y never fired for X=0.45, Y=0.2).
     glm::vec3 desiredMoveAdj(0.0f);
     float randmove = static_cast<float>(std::rand()) / static_cast<float>(RAND_MAX);
+    // The direction of the nudge is drawn too, not just the axis. Without
+    // this the offset is always +mMinRandomMove: every agent drifts the same
+    // way on every axis forever, which reads as a shoal sliding off in one
+    // direction rather than as wandering.
+    const float randomSign = (std::rand() & 1) ? 1.0f : -1.0f;
+    const float nudge = mMinRandomMove * signum * randomSign;
     if (randmove < mRandMoveXChance)
-        desiredMoveAdj.x += mMinRandomMove * signum;
+        desiredMoveAdj.x += nudge;
     else if (randmove < mRandMoveXChance + mRandMoveYChance)
-        desiredMoveAdj.y += mMinRandomMove * signum;
+        desiredMoveAdj.y += nudge;
     else if (randmove < mRandMoveXChance + mRandMoveYChance + mRandMoveZChance)
-        desiredMoveAdj.z += mMinRandomMove * signum;
+        desiredMoveAdj.z += nudge;
 
     // Scaled by how far off the desired speed the agent actually is - which
     // is what percentDesiredSpeed was computed and clamped for, and was then
