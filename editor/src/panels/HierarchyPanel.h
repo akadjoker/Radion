@@ -111,6 +111,26 @@ private:
     ImGuiFileDialog mSavePrefabDialog;
     u64 mSavePrefabSource = 0;
 
+    // Apply and Revert destroy and recreate the object they act on, and the
+    // context menu they are picked from sits in the middle of drawNode(),
+    // which goes on using that object for drag/drop and its children.
+    // Running one there was a use-after-free, the same one Delete already
+    // avoids by queueing - so these are queued too and run at the top of the
+    // next onImGui(), before any row is drawn. Edit replaces the entire
+    // scene, so it has all the more reason to wait.
+    enum class PrefabAction : u8
+    {
+        None,
+        Apply,
+        Revert,
+        Break,
+        Edit
+    };
+    void drawPrefabMenuItems(GameObject& object);
+    void runPendingPrefabAction();
+    PrefabAction mPendingPrefabAction = PrefabAction::None;
+    u64 mPendingPrefabObject = 0;
+
     PendingPrimitive mPendingPrimitive;
     PendingTerrain mPendingTerrain;
     PendingOcean mPendingOcean;

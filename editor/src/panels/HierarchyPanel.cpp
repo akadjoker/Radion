@@ -171,6 +171,7 @@ HierarchyPanel::HierarchyPanel(EditorApplication& app) : EditorPanel("Hierarchy"
 
 void HierarchyPanel::onImGui()
 {
+    runPendingPrefabAction();
     drawPendingPrimitivePopup();
     drawPendingTerrainPopup();
     drawPendingOceanPopup();
@@ -189,16 +190,34 @@ void HierarchyPanel::onImGui()
             mPendingSelect = 0;
         else if (ImGui::IsMouseReleased(ImGuiMouseButton_Left))
         {
+            // An armed inspector field takes the click instead of the
+            // selection: changing the selection here would swap the inspector
+            // over to the clicked object and take the waiting field off
+            // screen, which is the whole reason picking exists.
+            if (app().objectPick().armed())
+                app().objectPick().deliver(mPendingSelect);
             // Ctrl/Shift adds to the set instead of replacing it - what a
             // batch delete needs, and the only place the editor builds a
             // multi-selection at all.
-            const ImGuiIO& io = ImGui::GetIO();
-            if (io.KeyCtrl || io.KeyShift)
+            else if (ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeyShift)
                 app().selection().toggle(mPendingSelect);
             else
                 app().selection().select(mPendingSelect);
             mPendingSelect = 0;
         }
+    }
+
+    if (app().objectPick().armed())
+    {
+        ImGui::TextColored(ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive),
+                          ICON_MDI_EYEDROPPER " Picking '%s' - click an object below",
+                          app().objectPick().label().c_str());
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Cancel"))
+            app().objectPick().cancel();
+        ImGui::SameLine();
+        ImGui::TextDisabled("(Escape)");
+        ImGui::Separator();
     }
 
     drawObjectActions();
@@ -614,15 +633,119 @@ void HierarchyPanel::drawSavePrefabPopup()
 
     const std::string path = result.path.string();
     Prefab prefab;
-    if (prefab.saveToFile(path, *source))
-    {
-        Log::info("HierarchyPanel: saved prefab '%s'", path.c_str());
-        app().toasts().success("Saved " + FileSystem::fileName(path));
-    }
-    else
+    if (!prefab.saveToFile(path, *source))
     {
         Log::error("HierarchyPanel: could not save prefab '%s'", path.c_str());
         app().toasts().error("Could not save " + FileSystem::fileName(path));
+        return;
+    }
+
+    Log::info("HierarchyPanel: saved prefab '%s'", path.c_str());
+
+    // The object it was saved from becomes the first instance, so editing it
+    // and pressing Apply is all it takes to change the prefab - otherwise
+    // saving one would leave nothing in the scene linked to it. Only if the
+    // file landed somewhere the search paths can reach: a prefab saved
+    // outside them has no portable name to record, and a link written as an
+    // absolute path would break on the next machine.
+    const std::string relative = app().assetRelativePath(path);
+    if (relative.empty())
+    {
+        app().toasts().success("Saved " + FileSystem::fileName(path) +
+                               " (outside the asset folders - not linked)");
+        return;
+    }
+
+    app().recordUndo();
+    source->setPrefabSource(relative);
+    app().markDirty();
+    app().toasts().success("Saved " + FileSystem::fileName(path));
+}
+
+void HierarchyPanel::drawPrefabMenuItems(GameObject& object)
+{
+    if (!object.isPrefabInstance())
+        return;
+
+    ImGui::Separator();
+    ImGui::TextDisabled("%s", FileSystem::fileName(object.prefabSource()).c_str());
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Instance of %s", object.prefabSource().c_str());
+
+    if (ImGui::MenuItem(ICON_MDI_PACKAGE_UP " Apply to Prefab"))
+    {
+        mPendingPrefabAction = PrefabAction::Apply;
+        mPendingPrefabObject = object.id();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", EditorApplication::applyToPrefabTooltip());
+
+    if (ImGui::MenuItem(ICON_MDI_PACKAGE_DOWN " Revert to Prefab"))
+    {
+        mPendingPrefabAction = PrefabAction::Revert;
+        mPendingPrefabObject = object.id();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", EditorApplication::revertToPrefabTooltip());
+
+    if (ImGui::MenuItem(ICON_MDI_LINK_OFF " Break Link"))
+    {
+        mPendingPrefabAction = PrefabAction::Break;
+        mPendingPrefabObject = object.id();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("%s", EditorApplication::breakPrefabLinkTooltip());
+
+    const bool busy = app().playing() || app().editingPrefab();
+    ImGui::BeginDisabled(busy);
+    if (ImGui::MenuItem(ICON_MDI_PENCIL_BOX_OUTLINE " Edit Prefab"))
+    {
+        mPendingPrefabAction = PrefabAction::Edit;
+        mPendingPrefabObject = object.id();
+    }
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("%s", busy ? (app().playing()
+                                            ? "Stop Play before editing a prefab."
+                                            : "Close the prefab already open first.")
+                                     : EditorApplication::editPrefabTooltip());
+}
+
+void HierarchyPanel::runPendingPrefabAction()
+{
+    const PrefabAction action = mPendingPrefabAction;
+    const u64 id = mPendingPrefabObject;
+    mPendingPrefabAction = PrefabAction::None;
+    mPendingPrefabObject = 0;
+    if (action == PrefabAction::None || id == 0)
+        return;
+
+    GameObject* object = app().scene().findGameObject(id);
+    if (!object)
+    {
+        app().toasts().error("The object no longer exists");
+        return;
+    }
+
+    switch (action)
+    {
+    case PrefabAction::Apply:
+        app().applyToPrefab(*object);
+        break;
+    case PrefabAction::Revert:
+        app().revertToPrefab(*object);
+        break;
+    case PrefabAction::Break:
+        app().breakPrefabLink(*object);
+        break;
+    case PrefabAction::Edit:
+        // The file this instance came from, not the instance itself: the
+        // prefab editor authors the document, and whatever was edited
+        // locally on this one instance is not part of it.
+        app().openPrefabForEdit(object->prefabSource());
+        break;
+    case PrefabAction::None:
+        break;
     }
 }
 
@@ -712,6 +835,22 @@ void HierarchyPanel::drawObjectActions()
                              ? "Delete the selected objects and their children"
                              : "Delete object and its children (Ctrl/Shift-click to select more)");
     ImGui::EndDisabled();
+
+    // Save sits apart from the object actions, flush right: it acts on the
+    // scene, not on the selection. Same rule as File > Save Scene - a scene
+    // that was never saved has no path to save over and needs Save As.
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const f32 saveWidth = ImGui::CalcTextSize(ICON_MDI_CONTENT_SAVE).x + style.FramePadding.x * 2.0f;
+    ImGui::SameLine();
+    ImGui::SetCursorPosX(ImGui::GetWindowContentRegionMax().x - saveWidth);
+    const bool canSave = !app().scenePath().empty();
+    ImGui::BeginDisabled(!canSave);
+    if (ImGui::Button(ICON_MDI_CONTENT_SAVE))
+        app().saveScene();
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip(canSave ? (app().dirty() ? "Save scene (unsaved changes)" : "Save scene")
+                                  : "No scene file yet: use File > Save Scene As...");
 }
 
 void HierarchyPanel::drawSearchField()
@@ -768,8 +907,16 @@ void HierarchyPanel::drawFilteredList(GameObject& object, u32& shown)
 
         const std::string label =
             std::string(icon) + " " + (object.name().empty() ? "(unnamed)" : object.name());
+        // Same diversion the tree does: with a field armed the search results
+        // are the fastest way to reach a distant object, so picking has to
+        // work here too.
         if (ImGui::Selectable(label.c_str(), app().selection().selectedId() == object.id()))
-            app().selection().select(object.id());
+        {
+            if (app().objectPick().armed())
+                app().objectPick().deliver(object.id());
+            else
+                app().selection().select(object.id());
+        }
         if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
             app().requestFocusObject(object.id());
         if (ImGui::BeginDragDropSource())
@@ -868,6 +1015,7 @@ void HierarchyPanel::drawNode(GameObject& object)
             mSavePrefabDialog.Open(ImGuiFileDialog::Mode::SaveFile,
                                    last.empty() ? app().assetBrowserRoot() : last, suggested);
         }
+        drawPrefabMenuItems(object);
         ImGui::Separator();
         if (ImGui::MenuItem(ICON_MDI_DELETE " Delete"))
         {
