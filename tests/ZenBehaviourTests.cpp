@@ -12,6 +12,7 @@
 #include "GameObject.h"
 #include "Light.h"
 #include "MeshRenderer.h"
+#include "RagdollComponent.h"
 #include "Scene.h"
 #include "SceneSerializer.h"
 #include "dynamics/HingeJoint.h"
@@ -262,6 +263,98 @@ void testSceneFindAndCreateBindings()
     CHECK(spawned != nullptr);
     if (spawned)
         CHECK(spawned->position() == glm::vec3(4.0f, 5.0f, 6.0f));
+}
+
+// Scene.apply_radial_impulse() must reach bodies created before the script
+// update and return the affected count as an integer. This is the path used
+// by a script that activates a ragdoll and explodes it in the same frame.
+void testSceneRadialImpulseFromScript()
+{
+    Scene scene;
+    scene.setGravity(glm::vec3(0.0f));
+
+    GameObject* target = scene.createGameObject("Target");
+    target->setPosition(glm::vec3(1.0f, 0.0f, 0.0f));
+    Physics::RigidBody* body = target->addComponent<Physics::RigidBody>();
+    CHECK(body != nullptr);
+    if (body)
+    {
+        body->setSphere(0.25f);
+        body->setBodyType(Physics::BodyType::Dynamic);
+        body->setMass(1.0f);
+        body->setCanSleep(false);
+    }
+
+    GameObject* controller = scene.createGameObject("Explosion");
+    ZenBehaviour* behaviour = controller->addComponent<ZenBehaviour>();
+    const char* script =
+        "class Explosion:\n"
+        "    def on_start(self):\n"
+        "        count = self.scene.apply_radial_impulse(Vec3(0.0, 0.0, 0.0), 5.0, 10.0)\n"
+        "        names = [\"miss\", \"hit\"]\n"
+        "        self.node.set_name(names[count])\n";
+    CHECK(behaviour->loadSource(script));
+
+    scene.setRunningInEditor(false);
+    scene.update(1.0f / 60.0f);
+
+    CHECK(!behaviour->hasError());
+    CHECK(controller->name() == "hit");
+    if (body)
+        CHECK(body->velocity().x > 0.0f);
+}
+
+// A Ragdoll has two notions of active: Component Enabled and physics
+// simulation running. Scene serialization stores the former, like every
+// other component, so an idle ragdoll remains available to a trigger script
+// after a save/load round trip.
+void testIdleRagdollSerializesAsEnabled()
+{
+    Scene scene;
+    GameObject* object = scene.createGameObject("WaitingRagdoll");
+    Ragdoll* ragdoll = object->addComponent<Ragdoll>();
+    CHECK(ragdoll != nullptr);
+    CHECK(ragdoll && ragdoll->Component::active());
+    CHECK(ragdoll && !ragdoll->active());
+
+    // createGameObject() is queued until the frame boundary; serialize the
+    // same settled hierarchy the editor's Save command sees.
+    scene.setRunningInEditor(true);
+    scene.update(1.0f / 60.0f);
+
+    SceneSerializer serializer;
+    const nlohmann::json document = serializer.toJson(scene);
+    Scene reloaded;
+    SceneLoadResult result;
+    CHECK(serializer.fromJson(document, reloaded, result));
+    CHECK(result.success());
+
+    GameObject* restoredObject = reloaded.findGameObject("WaitingRagdoll");
+    Ragdoll* restored = restoredObject ? restoredObject->getComponent<Ragdoll>() : nullptr;
+    CHECK(restored != nullptr);
+    CHECK(restored && restored->Component::active());
+    CHECK(restored && !restored->active());
+}
+
+// Keep the checked-in physics demo under the same compiler/API coverage as
+// the inline snippets above. A typo in the asset should fail CI before the
+// editor reports it only when the user presses Play.
+void testRagdollBallDemoAssetCompilesAndStarts()
+{
+    Scene scene;
+    GameObject* ball = scene.createGameObject("Sphere");
+    ball->setPosition(glm::vec3(0.0f, 0.0f, 2.0f));
+    GameObject* player = scene.createGameObject("DemoPlayer");
+    ZenBehaviour* behaviour = player->addComponent<ZenBehaviour>();
+    CHECK(behaviour != nullptr);
+
+    const std::string path =
+        std::string(RADION_TEST_ASSET_DIR) + "/projects/fisica/Scripts/ragdoll_ball.py";
+    CHECK(behaviour && behaviour->loadFile(path));
+    scene.setRunningInEditor(false);
+    scene.update(1.0f / 60.0f);
+    CHECK(behaviour && !behaviour->hasError());
+    CHECK(player->position().z > 0.0f);
 }
 
 // A full collection between every frame, with a script that allocates on
@@ -2252,6 +2345,9 @@ int main()
     testScriptErrorIsCapturedNotThrown();
     testGameObjectTransformAndVec3Arithmetic();
     testSceneFindAndCreateBindings();
+    testSceneRadialImpulseFromScript();
+    testIdleRagdollSerializesAsEnabled();
+    testRagdollBallDemoAssetCompilesAndStarts();
     testCollectionBetweenFramesKeepsBindingsAlive();
     testSharedScriptCompilesOnceAndKeepsPerInstanceState();
     testManyScriptedObjectsUseIndependentRootsAndReleaseThem();

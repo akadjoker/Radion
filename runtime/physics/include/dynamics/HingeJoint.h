@@ -36,6 +36,10 @@ public:
     glm::vec3 axisWorld() const override;
 
     void setLimits(f32 minAngle, f32 maxAngle);
+    // Clears solver impulses cached from the preceding step. A caller that
+    // teleports both bodies as one rigid assembly uses this before the next
+    // setup(), since the cached world-space impulse belongs to the old frame.
+    void resetWarmStart();
     f32 minAngle() const;
     f32 maxAngle() const;
     f32 currentAngle() const;

@@ -110,14 +110,9 @@ glm::vec3 normalizedPerpendicular(const glm::vec3& v)
     return glm::vec3(0.0f, v.z, -v.y) / length;
 }
 
-glm::quat invInitialOrientationXZ(const glm::vec3& xAxisA, const glm::vec3& zAxisA,
-                                  const glm::vec3& xAxisB, const glm::vec3& zAxisB)
+glm::quat orientationXZ(const glm::vec3& xAxis, const glm::vec3& zAxis)
 {
-    if (xAxisA == xAxisB && zAxisA == zAxisB)
-        return glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
-    const glm::mat3 basisA(xAxisA, glm::cross(zAxisA, xAxisA), zAxisA);
-    const glm::mat3 basisB(xAxisB, glm::cross(zAxisB, xAxisB), zAxisB);
-    return glm::quat_cast(basisB) * glm::conjugate(glm::quat_cast(basisA));
+    return glm::normalize(glm::quat_cast(glm::mat3(xAxis, glm::cross(zAxis, xAxis), zAxis)));
 }
 
 }
@@ -142,9 +137,7 @@ ConeTwistJoint::ConeTwistJoint(RigidBody& a, const glm::vec3& localAnchorA,
       mLocalTwistAxisA(detail::normalizedAxisOr(localTwistAxisA, glm::vec3(1.0f, 0.0f, 0.0f))),
       mLocalPlaneAxisA(detail::normalizedAxisOr(localPlaneAxisA, glm::vec3(0.0f, 0.0f, 1.0f))),
       mLocalTwistAxisB(detail::normalizedAxisOr(localTwistAxisB, glm::vec3(1.0f, 0.0f, 0.0f))),
-      mLocalPlaneAxisB(detail::normalizedAxisOr(localPlaneAxisB, glm::vec3(0.0f, 0.0f, 1.0f))),
-      mInverseInitialOrientation(invInitialOrientationXZ(mLocalTwistAxisA, mLocalPlaneAxisA,
-                                                          mLocalTwistAxisB, mLocalPlaneAxisB))
+      mLocalPlaneAxisB(detail::normalizedAxisOr(localPlaneAxisB, glm::vec3(0.0f, 0.0f, 1.0f)))
 {
 }
 
@@ -166,8 +159,6 @@ void ConeTwistJoint::configure(RigidBody& a, RigidBody& b, const glm::vec3& worl
     mLocalPlaneAxisA = glm::normalize(a.directionToLocal(planeAxis));
     mLocalTwistAxisB = glm::normalize(b.directionToLocal(twistAxis));
     mLocalPlaneAxisB = glm::normalize(b.directionToLocal(planeAxis));
-    mInverseInitialOrientation = invInitialOrientationXZ(mLocalTwistAxisA, mLocalPlaneAxisA,
-                                                         mLocalTwistAxisB, mLocalPlaneAxisB);
 }
 
 void ConeTwistJoint::rebuild()
@@ -256,6 +247,14 @@ void ConeTwistJoint::setTwistLimits(f32 minAngle, f32 maxAngle)
     mTwistMaxAngle = glm::clamp(maxAngle, 0.0f, glm::pi<f32>());
 }
 
+void ConeTwistJoint::resetWarmStart()
+{
+    mTotalPositionImpulse = glm::vec3(0.0f);
+    mTotalSwingLimitImpulse = 0.0f;
+    mTotalTwistLimitImpulse = 0.0f;
+    mPreviousDuration = 0.0f;
+}
+
 f32 ConeTwistJoint::twistMinAngle() const
 {
     return mTwistMinAngle;
@@ -300,7 +299,8 @@ void ConeTwistJoint::calculateConstraintFrame()
     // own frame storage.
     mWorldTwistAxis = glm::normalize(mBodyA->directionToWorld(mLocalTwistAxisA));
     mWorldPlaneAxis = glm::normalize(mBodyA->directionToWorld(mLocalPlaneAxisA));
-    mWorldNormalAxis = glm::cross(mWorldPlaneAxis, mWorldTwistAxis);
+    mWorldNormalAxis = glm::normalize(glm::cross(mWorldPlaneAxis, mWorldTwistAxis));
+    mConstraintToWorld = orientationXZ(mWorldTwistAxis, mWorldPlaneAxis);
 }
 
 void ConeTwistJoint::calculateLimitEffectiveMass(const glm::vec3& axis, f32& effectiveMass) const
@@ -318,12 +318,14 @@ void ConeTwistJoint::calculateSwingTwistProperties()
     calculateConstraintFrame();
 
     // q = constraint_body1_to_world.Conjugated() * constraint_body2_to_world
-    // (SwingTwistConstraint.cpp:210), expressed through the inverse-initial-
-    // orientation convention HingeJoint/UniversalJoint already use instead of
-    // Jolt's separate mConstraintToBody1/2 quaternions - see the porting
-    // report's coordinate-convention section.
-    const glm::quat q = mBodyB->orientation() * mInverseInitialOrientation *
-                       glm::conjugate(mBodyA->orientation());
+    // (SwingTwistConstraint.cpp:210). The old implementation formed a
+    // world-space relative rotation and fed it straight to a decomposition
+    // whose X component means *constraint-local* twist. It therefore worked
+    // only when the constraint X happened to coincide with world X.
+    const glm::quat constraintBToWorld =
+        glm::normalize(mBodyB->orientation() *
+                       orientationXZ(mLocalTwistAxisB, mLocalPlaneAxisB));
+    const glm::quat q = glm::normalize(glm::conjugate(mConstraintToWorld) * constraintBToWorld);
 
     glm::quat swing, twist;
     swingTwistDecompose(q, swing, twist);
@@ -350,8 +352,8 @@ void ConeTwistJoint::calculateSwingTwistProperties()
     {
         // Axis of rotation from clamped swing to swing (SwingTwistConstraint
         // Part.h:396-407).
-        const glm::quat twistToWorldCurrent = mBodyA->orientation() * originalSwing;
-        const glm::quat twistToWorldDesired = mBodyA->orientation() * swing;
+        const glm::quat twistToWorldCurrent = mConstraintToWorld * originalSwing;
+        const glm::quat twistToWorldDesired = mConstraintToWorld * swing;
         const glm::vec3 currentAxis = twistToWorldCurrent * glm::vec3(1.0f, 0.0f, 0.0f);
         const glm::vec3 desiredAxis = twistToWorldDesired * glm::vec3(1.0f, 0.0f, 0.0f);
         glm::vec3 limitAxis = glm::cross(desiredAxis, currentAxis);
@@ -397,7 +399,7 @@ void ConeTwistJoint::calculateSwingTwistProperties()
     {
         // (constraint_body1_to_world * q_swing).RotateAxisX(), flipped on min
         // (SwingTwistConstraintPart.h:423-433).
-        const glm::quat twistToWorld = mBodyA->orientation() * originalSwing;
+        const glm::quat twistToWorld = mConstraintToWorld * originalSwing;
         glm::vec3 limitAxis = twistToWorld * glm::vec3(1.0f, 0.0f, 0.0f);
         if (minClosest)
             limitAxis = -limitAxis;
@@ -525,8 +527,10 @@ void ConeTwistJoint::solvePosition(f32 baumgarte)
         const glm::quat originalSwing = mSwing;
         glm::quat clampedSwing = originalSwing;
         clampSwingCone(clampedSwing, mSwingHalfAngleY, mSwingHalfAngleZ);
-        const glm::vec3 currentAxis = (mBodyA->orientation() * originalSwing) * glm::vec3(1.0f, 0.0f, 0.0f);
-        const glm::vec3 desiredAxis = (mBodyA->orientation() * clampedSwing) * glm::vec3(1.0f, 0.0f, 0.0f);
+        const glm::vec3 currentAxis =
+            (mConstraintToWorld * originalSwing) * glm::vec3(1.0f, 0.0f, 0.0f);
+        const glm::vec3 desiredAxis =
+            (mConstraintToWorld * clampedSwing) * glm::vec3(1.0f, 0.0f, 0.0f);
         const f32 error = std::acos(glm::clamp(glm::dot(currentAxis, desiredAxis), -1.0f, 1.0f));
         if (error > 1.0e-6f && mSwingLimitEffectiveMass > 0.0f)
         {

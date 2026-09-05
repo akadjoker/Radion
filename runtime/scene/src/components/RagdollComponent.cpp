@@ -92,6 +92,12 @@ bool Ragdoll::activate()
 
     mRagdoll.activate(*object->scene(), animator->globalPose(), animator->localPose(),
                       object->globalTransform());
+    // The ten parts are built by Physics::Ragdoll and belong to no
+    // GameObject, so a contact on a leg would otherwise be reported against
+    // nothing. Every part answers with the object the doll is.
+    for (u8 i = 0; i < static_cast<u8>(Physics::RagdollPart::Count); ++i)
+        if (Physics::RigidBody* body = mRagdoll.body(static_cast<Physics::RagdollPart>(i)))
+            body->setContactObject(object);
     // Clip sampling and IK both stop; Skeleton::evaluate() keeps running
     // every frame off whatever setBoneLocalPose() last wrote, which is what
     // rebuilds the skinning palette - see Animator::setSkinOnly()'s own
@@ -121,6 +127,12 @@ void Ragdoll::onUpdate(f32 deltaTime)
         activate();
         mActivateOnStart = false;
     }
+}
+
+void Ragdoll::pushOwnerTransform()
+{
+    if (mRagdoll.active() && owner())
+        mRagdoll.moveWithOwner(owner()->globalTransform());
 }
 
 // Animation update (Animator::update(), which rebuilds the skinning palette

@@ -641,6 +641,26 @@ void testHingeMotorAgainstLimitHoldsAtLimit()
     CHECK(std::abs(arm.angularVelocity().z) < 0.5f);
 }
 
+void testHingeLargeViolationReturnsToSameSideLimit()
+{
+    RigidBody anchor = makeStaticBox(glm::vec3(0.0f));
+    RigidBody limb = makeDynamicBox(glm::vec3(0.0f), 1.0f, glm::vec3(0.2f));
+    HingeJoint joint(anchor, limb, glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+    joint.setLimits(0.0f, 2.4f);
+
+    // A hard floor contact can push a knee well below its minimum in one
+    // frame. The old circular "nearest endpoint" logic considered +2.4
+    // closer through the +/-pi seam and snapped the limb to the other side.
+    limb.setOrientation(glm::angleAxis(-2.5f, glm::vec3(0.0f, 1.0f, 0.0f)));
+    for (u32 iteration = 0; iteration < 40; ++iteration)
+    {
+        joint.setup(1.0f / 60.0f);
+        joint.solvePosition(0.2f);
+    }
+
+    CHECK(std::abs(joint.currentAngle()) < 0.05f);
+}
+
 void testUniversalJointSurvivesParallelAxes()
 {
     // Degenerate construction: both hinge axes identical, including the one
@@ -1089,6 +1109,48 @@ void testConeTwistJointTwistHoldsAtItsLimit()
     CHECK(twistAngle < 0.6f);
 }
 
+struct ConeTwistResult
+{
+    glm::vec3 position;
+    glm::quat orientation;
+};
+
+ConeTwistResult runRotatedConeTwist(const glm::quat& worldRotation)
+{
+    RigidBody anchor = makeStaticBox(glm::vec3(0.0f));
+    anchor.setOrientation(worldRotation);
+    RigidBody arm = makeDynamicBox(worldRotation * glm::vec3(1.0f, 0.0f, 0.0f), 1.0f,
+                                   glm::vec3(0.5f));
+    arm.setOrientation(worldRotation);
+
+    const glm::vec3 twistAxis = worldRotation * glm::vec3(1.0f, 0.0f, 0.0f);
+    const glm::vec3 planeAxis = worldRotation * glm::vec3(0.0f, 1.0f, 0.0f);
+    ConeTwistJoint joint(anchor, arm, worldRotation * glm::vec3(0.5f, 0.0f, 0.0f), twistAxis,
+                         planeAxis);
+    joint.setSwingLimits(0.35f, 0.55f);
+    joint.setTwistLimits(-0.3f, 0.4f);
+
+    // The same local-space blow in both runs. A correctly constraint-local
+    // swing/twist decomposition must produce the same result merely rotated
+    // into world; decomposing a world-space quaternion does not.
+    arm.setAngularVelocity(worldRotation * glm::vec3(8.0f, -5.0f, 13.0f));
+    for (u32 step = 0; step < 240; ++step)
+        stepWithJoint(anchor, arm, joint, glm::vec3(0.0f), 1.0f / 120.0f, 16, 6);
+    return {arm.position(), arm.orientation()};
+}
+
+void testConeTwistLimitsAreWorldRotationInvariant()
+{
+    const ConeTwistResult identity = runRotatedConeTwist(glm::quat(1.0f, 0.0f, 0.0f, 0.0f));
+    const glm::quat rotation = glm::normalize(
+        glm::angleAxis(glm::radians(67.0f), glm::normalize(glm::vec3(0.3f, 1.0f, -0.4f))));
+    const ConeTwistResult rotated = runRotatedConeTwist(rotation);
+
+    CHECK(near(rotated.position, rotation * identity.position, 0.005f));
+    const glm::quat expected = glm::normalize(rotation * identity.orientation);
+    CHECK(std::abs(glm::dot(rotated.orientation, expected)) > 0.9999f);
+}
+
 // ------------------------------------------------------------------ WheelJoint
 
 RigidBody makeChassis()
@@ -1513,6 +1575,7 @@ int main()
     testExtremeMassRatioStaysTogether();
     testHingeLimitSurvivesBeingHammered();
     testHingeMotorAgainstLimitHoldsAtLimit();
+    testHingeLargeViolationReturnsToSameSideLimit();
     testUniversalJointSurvivesParallelAxes();
     testSliderSurvivesASidewaysWhack();
     testPointJointRecoversFromATeleport();
@@ -1526,6 +1589,7 @@ int main()
     testMouseJointGrabsASleepingBodyInAWorld();
     testConeTwistJointSwingHoldsAtItsLimit();
     testConeTwistJointTwistHoldsAtItsLimit();
+    testConeTwistLimitsAreWorldRotationInvariant();
     testWarmStartDoesNotInjectEnergy();
     testSuspensionSettlesAtRestLength();
     testSuspensionHoldsStiffSprings();

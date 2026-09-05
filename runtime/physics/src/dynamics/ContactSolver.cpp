@@ -261,6 +261,15 @@ void ContactSolver::solve(Contact* contacts, u32 count, Joint* const* joints, u3
         {
             ContactPoint& point = manifold.points[i];
             point.velocityBias = 0.0f;
+            // A manifold is generated out to the contact margin, so a point
+            // can describe two bodies that are near but not yet touching.
+            // Solved as a resting contact it would hold them apart at that
+            // distance, and gravity pulling against a hold that never lets go
+            // is what leaves a body hovering and buzzing. Letting it approach
+            // at exactly the speed that closes the remaining gap in one step
+            // makes the separation real instead of enforced.
+            if (point.penetration < 0.0f)
+                point.velocityBias = point.penetration / duration;
             if (contact.restitution <= 0.0f)
                 continue;
             const glm::vec3 armA = point.position - contact.a->position();

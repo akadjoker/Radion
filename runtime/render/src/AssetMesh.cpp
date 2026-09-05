@@ -257,43 +257,61 @@ glm::vec3 angleWeights(const glm::vec3& v0, const glm::vec3& v1, const glm::vec3
 
 // ------------------------------------------------------------ primitives
 
-// One quad's worth of shared vertices per face, so each face keeps its own
-// flat normal and uv island - a cube needs hard edges, not smooth ones.
-void appendCubeFace(MeshData& data, const glm::vec3& normal, const glm::vec3& v0,
-                    const glm::vec3& v1, const glm::vec3& v2, const glm::vec3& v3)
+// One grid of shared vertices per face, so each face keeps its own flat
+// normal and uv island - a cube needs hard edges, not smooth ones. `origin`
+// is uv (0,0), `uCorner` uv (1,0) and `vCorner` uv (0,1).
+void appendBoxFace(MeshData& data, const glm::vec3& normal, const glm::vec3& origin,
+                   const glm::vec3& uCorner, const glm::vec3& vCorner, u32 segU, u32 segV)
 {
     const u32 base = static_cast<u32>(data.positions.size());
-    const glm::vec3 corners[4] = {v0, v1, v2, v3};
-    const glm::vec2 uvs[4] = {{0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f}};
-    // uv[0] -> uv[1] is exactly one step in U with none in V, so that edge
+    const u32 nu = segU + 1;
+    const glm::vec3 edgeU = uCorner - origin;
+    const glm::vec3 edgeV = vCorner - origin;
+    // origin -> uCorner is exactly one step in U with none in V, so that edge
     // already IS the tangent direction - nothing to derive.
-    const glm::vec4 tangent(glm::normalize(v1 - v0), 1.0f);
-    for (u32 i = 0; i < 4; ++i)
+    const glm::vec4 tangent(glm::normalize(edgeU), 1.0f);
+    for (u32 j = 0; j <= segV; ++j)
     {
-        data.positions.push_back(corners[i]);
-        data.normals.push_back(normal);
-        data.uvs.push_back(uvs[i]);
-        data.tangents.push_back(tangent);
+        const f32 v = static_cast<f32>(j) / static_cast<f32>(segV);
+        for (u32 i = 0; i <= segU; ++i)
+        {
+            const f32 u = static_cast<f32>(i) / static_cast<f32>(segU);
+            data.positions.push_back(origin + edgeU * u + edgeV * v);
+            data.normals.push_back(normal);
+            data.uvs.push_back(glm::vec2(u, v));
+            data.tangents.push_back(tangent);
+        }
     }
-    const u32 quad[6] = {base, base + 1, base + 2, base, base + 2, base + 3};
-    data.indices.insert(data.indices.end(), quad, quad + 6);
+    for (u32 j = 0; j < segV; ++j)
+    {
+        for (u32 i = 0; i < segU; ++i)
+        {
+            const u32 a = base + j * nu + i, b = a + 1;
+            const u32 c = a + nu, d = c + 1;
+            const u32 quad[6] = {a, b, d, a, d, c};
+            data.indices.insert(data.indices.end(), quad, quad + 6);
+        }
+    }
 }
 
-void buildBox(MeshData& data, const glm::vec3& size)
+void buildBox(MeshData& data, const glm::vec3& size, u32 segX, u32 segY, u32 segZ)
 {
+    segX = segX < 1 ? 1 : segX;
+    segY = segY < 1 ? 1 : segY;
+    segZ = segZ < 1 ? 1 : segZ;
     const glm::vec3 h = size * 0.5f;
-    appendCubeFace(data, {0, 0, 1}, {-h.x, -h.y, h.z}, {h.x, -h.y, h.z}, {h.x, h.y, h.z},
-                   {-h.x, h.y, h.z}); // +Z
-    appendCubeFace(data, {0, 0, -1}, {h.x, -h.y, -h.z}, {-h.x, -h.y, -h.z}, {-h.x, h.y, -h.z},
-                   {h.x, h.y, -h.z}); // -Z
-    appendCubeFace(data, {1, 0, 0}, {h.x, -h.y, h.z}, {h.x, -h.y, -h.z}, {h.x, h.y, -h.z},
-                   {h.x, h.y, h.z}); // +X
-    appendCubeFace(data, {-1, 0, 0}, {-h.x, -h.y, -h.z}, {-h.x, -h.y, h.z}, {-h.x, h.y, h.z},
-                   {-h.x, h.y, -h.z}); // -X
-    appendCubeFace(data, {0, 1, 0}, {-h.x, h.y, h.z}, {h.x, h.y, h.z}, {h.x, h.y, -h.z},
-                   {-h.x, h.y, -h.z}); // +Y
-    appendCubeFace(data, {0, -1, 0}, {-h.x, -h.y, -h.z}, {h.x, -h.y, -h.z}, {h.x, -h.y, h.z},
-                   {-h.x, -h.y, h.z}); // -Y
+    appendBoxFace(data, {0, 0, 1}, {-h.x, -h.y, h.z}, {h.x, -h.y, h.z}, {-h.x, h.y, h.z},
+                  segX, segY); // +Z
+    appendBoxFace(data, {0, 0, -1}, {h.x, -h.y, -h.z}, {-h.x, -h.y, -h.z}, {h.x, h.y, -h.z},
+                  segX, segY); // -Z
+    appendBoxFace(data, {1, 0, 0}, {h.x, -h.y, h.z}, {h.x, -h.y, -h.z}, {h.x, h.y, h.z},
+                  segZ, segY); // +X
+    appendBoxFace(data, {-1, 0, 0}, {-h.x, -h.y, -h.z}, {-h.x, -h.y, h.z}, {-h.x, h.y, -h.z},
+                  segZ, segY); // -X
+    appendBoxFace(data, {0, 1, 0}, {-h.x, h.y, h.z}, {h.x, h.y, h.z}, {-h.x, h.y, -h.z},
+                  segX, segZ); // +Y
+    appendBoxFace(data, {0, -1, 0}, {-h.x, -h.y, -h.z}, {h.x, -h.y, -h.z}, {-h.x, -h.y, h.z},
+                  segX, segZ); // -Y
 }
 
 void buildPlane(MeshData& data, f32 width, f32 depth, u32 segX, u32 segZ, f32 uvTiles)
@@ -770,9 +788,10 @@ MeshDesc MeshDesc::fromFile(const std::string& file)
     return desc;
 }
 
-MeshDesc MeshDesc::box(const glm::vec3& size)
+MeshDesc MeshDesc::box(const glm::vec3& size, u32 segX, u32 segY, u32 segZ)
 {
-    return makeDesc(MeshSource::Box, {size.x, size.y, size.z});
+    return makeDesc(MeshSource::Box, {size.x, size.y, size.z, static_cast<f32>(segX),
+                                      static_cast<f32>(segY), static_cast<f32>(segZ)});
 }
 
 MeshDesc MeshDesc::plane(f32 width, f32 depth, u32 segX, u32 segZ, f32 uvTiles)
@@ -1087,7 +1106,8 @@ bool AssetManager::buildMeshData(const MeshDesc& desc, MeshData& data)
     case MeshSource::File:
         return importMeshFileData(desc.file, data);
     case MeshSource::Box:
-        buildBox(data, glm::vec3(p[0], p[1], p[2]));
+        buildBox(data, glm::vec3(p[0], p[1], p[2]), static_cast<u32>(p[3]),
+                 static_cast<u32>(p[4]), static_cast<u32>(p[5]));
         break;
     case MeshSource::Plane:
         buildPlane(data, p[0], p[1], static_cast<u32>(p[2]), static_cast<u32>(p[3]), p[4]);
@@ -4525,9 +4545,9 @@ bool AssetManager::raycast(const CollisionMesh& mesh, const Ray& ray, f32& t, u3
 // recipe, so a mesh built through any of these already knows what it is and
 // nothing here has to record anything afterwards.
 
-MeshHandle AssetManager::createBox(const glm::vec3& size)
+MeshHandle AssetManager::createBox(const glm::vec3& size, u32 segX, u32 segY, u32 segZ)
 {
-    return createMesh(MeshDesc::box(size));
+    return createMesh(MeshDesc::box(size, segX, segY, segZ));
 }
 
 MeshHandle AssetManager::createPlane(f32 width, f32 depth, u32 segX, u32 segZ, f32 uvTiles)

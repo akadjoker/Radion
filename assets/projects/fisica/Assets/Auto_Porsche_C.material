@@ -1,0 +1,172 @@
+material "Met"
+{
+    flags [CastShadow, ReceiveShadow, Lit]
+
+    properties
+    {
+        baseColor (0.6, 0.6, 0.6, 1)
+    }
+}
+
+material "tile"
+{
+    flags [CastShadow, ReceiveShadow, Lit]
+
+    properties
+    {
+        baseColor (0.301961, 0.301961, 0.301961, 1)
+    }
+}
+
+material "GDLM3_Reifen"
+{
+    flags [CastShadow, ReceiveShadow, Lit]
+
+    properties
+    {
+        baseColor (0.0980392, 0.0980392, 0.0980392, 1)
+    }
+}
+
+material "aus"
+{
+    flags [CastShadow, ReceiveShadow, Lit]
+
+    properties
+    {
+        baseColor (0.866667, 0.878431, 0.886275, 1)
+    }
+}
+
+material "int"
+{
+    flags [CastShadow, ReceiveShadow, Lit]
+
+    properties
+    {
+        baseColor (0.466667, 0.466667, 0.466667, 1)
+    }
+}
+
+material "GDLM7_rueckleuch"
+{
+    flags [CastShadow, ReceiveShadow, Lit]
+
+    properties
+    {
+        baseColor (0.4, 0.0509804, 0.0313726, 1)
+    }
+}
+
+material "GDLM8_glas"
+{
+    flags [CastShadow, ReceiveShadow, Lit]
+}
+
+material "GDLM9_gelb"
+{
+    flags [CastShadow, ReceiveShadow, Lit]
+
+    properties
+    {
+        baseColor (1, 0.8, 0, 1)
+    }
+}
+
+material "GDLM10_Schwarz"
+{
+    flags [CastShadow, ReceiveShadow, Lit]
+
+    properties
+    {
+        baseColor (0, 0, 0, 1)
+    }
+}
+
+material "GDLM11_rot"
+{
+    flags [CastShadow, ReceiveShadow, Lit]
+
+    properties
+    {
+        baseColor (1, 0, 0, 1)
+    }
+}
+
+material "Light"
+{
+    flags [CastShadow, ReceiveShadow, Lit]
+
+    properties
+    {
+        baseColor (0.996078, 0.847059, 0.4, 1)
+    }
+}
+
+material "light2"
+{
+    flags [CastShadow, ReceiveShadow, Lit]
+
+    properties
+    {
+        baseColor (0.6, 0.6, 0.6, 1)
+    }
+}
+
+material "mir"
+{
+    flags [CastShadow, ReceiveShadow, Lit]
+}
+
+material "11 - Standard"
+{
+    flags [CastShadow, ReceiveShadow, Lit]
+
+    properties
+    {
+        baseColor (0.588235, 0.588235, 0.588235, 1)
+    }
+}
+
+material "sign"
+{
+    flags [CastShadow, ReceiveShadow, Lit]
+
+    properties
+    {
+        baseColor (0.8, 0.8, 0.8, 1)
+    }
+}
+
+material "aus"
+{
+    flags [CastShadow, ReceiveShadow, Lit]
+
+    properties
+    {
+        baseColor (0.866667, 0.878431, 0.886275, 1)
+    }
+}
+
+material "aus"
+{
+    flags [CastShadow, Reflection, Lit, Parallax]
+
+    properties
+    {
+        baseColor (0.866667, 0.878431, 0.886275, 1)
+        custom1 (0, 0.05, 0, 0)
+    }
+}
+
+material "aus"
+{
+    flags [CastShadow, ReceiveShadow, Reflection, Lit]
+
+    properties
+    {
+        baseColor (0.866667, 0.878431, 0.886275, 1)
+        custom1 (0, 0.05, 0, 0)
+    }
+}
+

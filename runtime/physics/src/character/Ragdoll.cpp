@@ -1,5 +1,6 @@
 #include "character/Ragdoll.h"
 
+#include "Log.h"
 #include "Scene.h"
 #include "Skeleton.h"
 
@@ -78,12 +79,72 @@ glm::quat rotationBetween(const glm::vec3& from, const glm::vec3& to)
     return glm::normalize(glm::quat(scale * 0.5f, axis / scale));
 }
 
-// Ten parts, ten bits - starting well above any low bit a scene's own
-// default CollisionFilter{1, ...} or the reference demo's own ragdoll
-// (group 2) already use, so a ragdoll never collides with itself by
-// construction and never has to know what layer numbers the rest of a
-// scene happens to be using.
-constexpr u32 kFirstPartBit = 8;
+glm::quat transformOrientation(const glm::mat4& transform)
+{
+    glm::vec3 scale;
+    glm::quat orientation;
+    glm::vec3 translation;
+    glm::vec3 skew;
+    glm::vec4 perspective;
+    if (!glm::decompose(transform, scale, orientation, translation, skew, perspective))
+        return glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+    return glm::normalize(orientation);
+}
+
+// Self-collision, the way every one of this engine's own ragdoll demos
+// (ragdoll_character/main.cpp:556-558, and ragdoll_demo/ragdoll_zombie/
+// zombie_encounter/zombie_night alongside it) has always done it: every
+// part in the SAME group, and that group excluded from its own mask - no
+// part collides with any other part of the same ragdoll, full stop, no
+// selective per-pair exclusion. A per-pair scheme (a bit per part, only
+// jointed pairs and whatever overlapped at the exact spawn pose excluded)
+// was tried and measured to fail: two legs starting apart in a T-pose are
+// not excluded, cross each other mid-fall, penetrate 0.15 or deeper, and
+// the position solver's correction impulse for that is what blew the whole
+// ragdoll's kinetic energy up several orders of magnitude
+// (RagdollTests.cpp's diagnosticCurrentRagdollLongRun: 188000 within 20
+// simulated seconds, from under 2 at rest). Turning off self-collision
+// entirely removed the explosion completely with nothing else changed.
+//
+// One group per ACTIVE ragdoll, not one shared by every ragdoll in the
+// scene, unlike the single-ragdoll demos above (which could just hardcode
+// group 2): two different zombies still have to collide with each other,
+// only with themselves excluded. 31 usable bits (bit 0 is the engine's own
+// "everything else" default, CollisionFilter{1, ...}), reused round-robin
+// once every bit is taken - a 32nd-plus simultaneously active ragdoll
+// shares its group with an earlier one and is told so once, rather than
+// silently going back to fighting itself.
+u32 gRagdollGroupPool = 0; // bit set = bit currently owned by some active ragdoll
+u32 gRagdollGroupCursor = 1; // next bit to try, round-robins across 1..31
+
+u32 allocateSelfCollisionGroupBit()
+{
+    for (u32 tries = 0; tries < 31; ++tries)
+    {
+        const u32 bitIndex = 1u + ((gRagdollGroupCursor - 1u + tries) % 31u);
+        const u32 bit = 1u << bitIndex;
+        if (!(gRagdollGroupPool & bit))
+        {
+            gRagdollGroupPool |= bit;
+            gRagdollGroupCursor = bitIndex + 1u;
+            return bit;
+        }
+    }
+    // Every one of the 31 bits is already owned by some other active
+    // ragdoll - reuse the next one round-robin anyway (self-collision on
+    // this ragdoll only, not a crash) rather than refuse to activate.
+    const u32 bitIndex = 1u + ((gRagdollGroupCursor - 1u) % 31u);
+    gRagdollGroupCursor = bitIndex + 1u;
+    Log::error("Ragdoll: all 31 self-collision groups are in use - sharing bit %u with another "
+              "active ragdoll, which will not collide with THIS one either",
+              bitIndex);
+    return 1u << bitIndex;
+}
+
+void releaseSelfCollisionGroupBit(u32 bit)
+{
+    gRagdollGroupPool &= ~bit;
+}
 
 bool isLowerLimb(RagdollPart part)
 {
@@ -91,10 +152,9 @@ bool isLowerLimb(RagdollPart part)
           part == RagdollPart::LeftLowerLeg || part == RagdollPart::RightLowerLeg;
 }
 
-bool isLeg(RagdollPart part)
+bool isLowerLeg(RagdollPart part)
 {
-    return part == RagdollPart::LeftUpperLeg || part == RagdollPart::LeftLowerLeg ||
-          part == RagdollPart::RightUpperLeg || part == RagdollPart::RightLowerLeg;
+    return part == RagdollPart::LeftLowerLeg || part == RagdollPart::RightLowerLeg;
 }
 
 // Volume of the shape computePlacement() just sized, cubic metres - only
@@ -191,16 +251,15 @@ void Ragdoll::seedDefaultProfile(RagdollPart p, ShapeKind kind)
     profile.localRotation = glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
     if (isLowerLimb(p))
     {
-        if (isLeg(p))
-        {
-            profile.hingeMinAngle = -2.4f;
-            profile.hingeMaxAngle = 0.0f;
-        }
-        else
-        {
-            profile.hingeMinAngle = 0.0f;
-            profile.hingeMaxAngle = 2.4f;
-        }
+        // Bodies use local +Y along their segment. With the preferred hinge
+        // axis below (parent segment x owner-forward), an elbow bending
+        // forward has a positive angle, while a knee whose +Y points down
+        // bending backward has a negative one. A previous diagnostic left
+        // both test bodies at identity instead of aligning +Y to the leg;
+        // that incorrectly reported a positive knee angle and allowed the
+        // real knees to fold through the front of the character on impact.
+        profile.hingeMinAngle = isLowerLeg(p) ? -2.4f : 0.0f;
+        profile.hingeMaxAngle = isLowerLeg(p) ? 0.0f : 2.4f;
     }
     else
     {
@@ -512,7 +571,8 @@ bool Ragdoll::setParentOverride(const Skeleton& skeleton, RagdollPart p, Ragdoll
 
 CollisionShape* Ragdoll::computePlacement(Part& p, const glm::vec3& nearPosition,
                                           const glm::vec3& farPosition,
-                                          const glm::vec3& headSpanPosition, f32 partMass,
+                                          const glm::vec3& headSpanPosition,
+                                          const glm::quat& ownerOrientation, f32 partMass,
                                           glm::mat4& outTransform, glm::mat4& outSegmentTransform,
                                           f32& outDensity)
 {
@@ -524,7 +584,18 @@ CollisionShape* Ragdoll::computePlacement(Part& p, const glm::vec3& nearPosition
     // The segment's own orientation, with the profile's extra rotation (a
     // viewport rotate gizmo on the part, see InspectorPanel/ViewportPanel)
     // applied on top - identity leaves it unchanged.
-    const glm::quat segmentOrientation = rotationBetween(glm::vec3(0.0f, 1.0f, 0.0f), axis);
+    // Preserve the owner's roll around the segment. rotationBetween(+Y,
+    // axis) alone picks the shortest world-space arc, so a vertical torso
+    // always came out with identity orientation even when its GameObject was
+    // yawed. Besides rotating an asymmetric torso box incorrectly, that made
+    // the anatomical plane axes built from it depend on world orientation.
+    // Resolve the segment direction in owner space, align there, then carry
+    // that frame into world. This also keeps the 180-degree (+Y to -Y) case
+    // equivariant: rotationBetween() may consistently choose local X as its
+    // fallback without accidentally choosing world X after the owner turns.
+    const glm::vec3 ownerLocalAxis = glm::conjugate(ownerOrientation) * axis;
+    const glm::quat segmentOrientation = glm::normalize(
+        ownerOrientation * rotationBetween(glm::vec3(0.0f, 1.0f, 0.0f), ownerLocalAxis));
     const glm::quat orientation = glm::normalize(segmentOrientation * profile.localRotation);
     const glm::vec3 segmentMidpoint = (nearPosition + farPosition) * 0.5f;
     outSegmentTransform =
@@ -629,10 +700,11 @@ bool Ragdoll::previewPart(RagdollPart part, const std::vector<glm::mat4>& global
     const glm::vec3 headSpanPosition = p.headSpanBoneIndex >= 0
         ? glm::vec3((ownerWorld * globalPose[static_cast<usize>(p.headSpanBoneIndex)])[3])
         : farPosition;
+    const glm::quat ownerOrientation = transformOrientation(ownerWorld);
     const f32 mass = anatomicalMass(part);
     f32 density = mutablePart.profile.density;
-    out.shape = computePlacement(mutablePart, nearPosition, farPosition, headSpanPosition, mass,
-                                 out.transform, out.segmentTransform, density);
+    out.shape = computePlacement(mutablePart, nearPosition, farPosition, headSpanPosition,
+                                 ownerOrientation, mass, out.transform, out.segmentTransform, density);
     // Kept up to date even before Play so an inspector reading profile.mass/
     // density (both report-only, see PartProfile's own comment) shows this
     // part's real numbers the moment its shape/sizeScale or mTotalMass
@@ -653,6 +725,8 @@ void Ragdoll::activate(Radion::Scene& scene, const std::vector<glm::mat4>& globa
     mConeTwistJoints.clear();
     mHingeJoints.clear();
 
+    const glm::quat ownerOrientation = transformOrientation(ownerWorld);
+
     auto worldMatrix = [&](s32 bone) -> glm::mat4
     {
         return ownerWorld * globalPose[static_cast<usize>(bone)];
@@ -664,7 +738,6 @@ void Ragdoll::activate(Radion::Scene& scene, const std::vector<glm::mat4>& globa
 
     std::array<glm::vec3, static_cast<usize>(RagdollPart::Count)> jointPosition{};
     std::array<glm::vec3, static_cast<usize>(RagdollPart::Count)> segmentAxis{};
-    std::array<CollisionShape*, static_cast<usize>(RagdollPart::Count)> shapeOf{};
 
     for (usize i = 0; i < mParts.size(); ++i)
     {
@@ -691,8 +764,9 @@ void Ragdoll::activate(Radion::Scene& scene, const std::vector<glm::mat4>& globa
         glm::mat4 segmentTransform;
         const f32 mass = anatomicalMass(static_cast<RagdollPart>(i));
         f32 density = p.profile.density;
-        CollisionShape* shape = computePlacement(p, nearPosition, farPosition, headSpanPosition, mass,
-                                                 placementTransform, segmentTransform, density);
+        CollisionShape* shape = computePlacement(p, nearPosition, farPosition, headSpanPosition,
+                                                 ownerOrientation, mass, placementTransform,
+                                                 segmentTransform, density);
         // Both derived, not authored - see PartProfile's own comment. Cached
         // back into the profile so the inspector can report them.
         p.profile.mass = mass;
@@ -710,8 +784,6 @@ void Ragdoll::activate(Radion::Scene& scene, const std::vector<glm::mat4>& globa
         body.calculateDerivedData();
         body.setAwake(true);
 
-        shapeOf[i] = shape;
-
         body.setShape(shape);
         body.setFriction(0.7f);
         body.setRestitution(0.05f);
@@ -728,46 +800,32 @@ void Ragdoll::activate(Radion::Scene& scene, const std::vector<glm::mat4>& globa
         p.parentChainLocal = chain;
     }
 
-    // Self-collision, the way Jolt's RagdollSettings::Stabilize() does it
-    // (Jolt/Physics/Ragdoll/Ragdoll.cpp): a jointed pair never collides with
-    // itself - the capsules meet exactly at the joint by construction, so
-    // that contact is never anything but a false positive fighting the
-    // joint every step - and neither does any OTHER pair that already
-    // overlaps in the pose the ragdoll spawns into (Jolt tests the actual
-    // shapes; an AABB test is enough here, this only ever runs on ten
-    // parts). Everything else - left arm vs right arm, an arm swung across
-    // the torso later, ends up in the same island - keeps colliding.
-    std::array<u32, static_cast<usize>(RagdollPart::Count)> excludeBit{};
-    for (usize i = 0; i < mParts.size(); ++i)
-        if (mParts[i].resolved() && mParts[i].parentPart != RagdollPart::Count)
-        {
-            const usize parentIndex = static_cast<usize>(mParts[i].parentPart);
-            excludeBit[i] |= (1u << (kFirstPartBit + parentIndex));
-            excludeBit[parentIndex] |= (1u << (kFirstPartBit + i));
-        }
-    for (usize i = 0; i < mParts.size(); ++i)
-    {
-        if (!mParts[i].resolved())
-            continue;
-        const AABB boundsI = shapeOf[i]->bounds(mParts[i].rigidBody.transform());
-        for (usize j = i + 1; j < mParts.size(); ++j)
-        {
-            if (!mParts[j].resolved())
-                continue;
-            const AABB boundsJ = shapeOf[j]->bounds(mParts[j].rigidBody.transform());
-            if (!boundsI.intersects(boundsJ))
-                continue;
-            excludeBit[i] |= (1u << (kFirstPartBit + j));
-            excludeBit[j] |= (1u << (kFirstPartBit + i));
-        }
-    }
+    // See allocateSelfCollisionGroupBit()'s own comment: every part shares
+    // this one bit as its group, and that same bit is subtracted out of
+    // mFilter.mask (the caller's own setCollisionMask() included, so a
+    // ragdoll told to ignore some category still ignores it) - no part of
+    // this ragdoll ever collides with any other part of it, and every part
+    // still collides with everything else exactly as mFilter.mask says to.
+    mSelfCollisionGroupBit = allocateSelfCollisionGroupBit();
+    const CollisionFilter partFilter{mSelfCollisionGroupBit,
+                                     mFilter.mask & ~mSelfCollisionGroupBit};
     for (usize i = 0; i < mParts.size(); ++i)
         if (mParts[i].resolved())
-            mParts[i].rigidBody.setFilter({1u << (kFirstPartBit + i), mFilter.mask & ~excludeBit[i]});
+            mParts[i].rigidBody.setFilter(partFilter);
 
-    const glm::vec3 lateral = part(RagdollPart::Hips).resolved()
-        ? part(RagdollPart::Hips).rigidBody.directionToWorld(glm::vec3(1.0f, 0.0f, 0.0f))
-        : glm::vec3(1.0f, 0.0f, 0.0f);
+    const glm::vec3 lateral = ownerOrientation * glm::vec3(1.0f, 0.0f, 0.0f);
+    // Cross a limb's OWN segment direction with a stable body reference that
+    // is never parallel to it - forward, this engine's own convention (-Z,
+    // Scene.cpp's own forwardAxis) - rather than lateral itself: lateral is
+    // parallel to a T-pose arm (both run along the body's own left-right
+    // axis, measured in diagnosticCheckHingeAxisAlignment() at dot()==1.0),
+    // which makes `lateral` alone a pivot around the limb's own length for
+    // an arm, not a hinge across it - the [0,2.4]/[-2.4,0] limit then
+    // applies to a rotation with no anatomical meaning, which is the arms-
+    // only "rolling" the ragdoll shows. For a leg (segment roughly vertical,
+    // perpendicular to both lateral and forward) this reduces to exactly
+    // `lateral` again, unchanged from what already worked for knees.
+    const glm::vec3 forward = ownerOrientation * glm::vec3(0.0f, 0.0f, -1.0f);
 
     for (usize i = 0; i < mParts.size(); ++i)
     {
@@ -779,20 +837,30 @@ void Ragdoll::activate(Radion::Scene& scene, const std::vector<glm::mat4>& globa
 
         if (isLowerLimb(thisPart))
         {
-            // A rig property, not a pose measurement: Jolt's own sample
-            // ragdoll (Samples/Utils/RagdollLoader.cpp:290) hands every one
-            // of its constraints the SAME literal Vec3::sAxisZ() for
-            // mPlaneAxis1/2, whatever pose that part happens to be in when
-            // the ragdoll is created - the elbow/knee bend axis is anatomy
-            // (side to side, the same direction the whole ragdoll's `lateral`
-            // already is), not the cross product of two segment directions.
-            // That cross product degenerates to ~0 (and used to fall back to
-            // this same `lateral`) whenever the limb is straight at the
-            // moment of activation - a bind pose, or any fully extended
-            // elbow/knee - which used to leave every hinge on this codepath
-            // spinning freely around whatever direction the fallback+dot
-            // logic picked instead of a real anatomical axis.
-            mHingeJoints.emplace_back(parentP.rigidBody, p.rigidBody, jointPosition[i], lateral);
+            // Cross of the parent and child segments, with a perpendicular of
+            // the parent as the fallback: the elbow's own bend plane, exactly
+            // what ragdoll_character/main.cpp:110-118 computes. A straight
+            // limb makes that cross degenerate, and the fallback has to stay
+            // perpendicular to the bone - `lateral` runs ALONG a T-pose arm,
+            // which turns the hinge into a pivot about the bone's own length
+            // and leaves the [0, 2.4] limit with nothing anatomical to hold.
+            const glm::vec3 parentSegment = segmentAxis[static_cast<usize>(p.parentPart)];
+            const glm::vec3 preferredAxis = glm::cross(parentSegment, forward);
+            glm::vec3 axis = glm::cross(parentSegment, segmentAxis[i]);
+            if (glm::length(axis) <= 1.0e-4f)
+                axis = preferredAxis;
+            // A slightly pre-bent animation gives parent x child the same
+            // plane normal but with either sign depending on the pose. Make
+            // that sign deterministic against the character's forward
+            // frame, otherwise the same authored one-sided knee range can
+            // point backward in one pose and forward in another.
+            if (glm::length(axis) > 1.0e-4f && glm::length(preferredAxis) > 1.0e-4f &&
+                glm::dot(axis, preferredAxis) < 0.0f)
+                axis = -axis;
+            if (glm::length(axis) <= 1.0e-4f)
+                axis = glm::cross(parentSegment, lateral);
+            axis = glm::normalize(axis);
+            mHingeJoints.emplace_back(parentP.rigidBody, p.rigidBody, jointPosition[i], axis);
             mHingeJoints.back().setLimits(p.profile.hingeMinAngle, p.profile.hingeMaxAngle);
             mScene->addJoint(&mHingeJoints.back());
         }
@@ -835,14 +903,79 @@ void Ragdoll::deactivate()
             mScene->removeJoint(&joint);
         mScene->releaseSolverIterations(mSolverToken);
     }
+    if (mSelfCollisionGroupBit != 0)
+        releaseSelfCollisionGroupBit(mSelfCollisionGroupBit);
     mConeTwistJoints.clear();
     mHingeJoints.clear();
     mScene = nullptr;
     mSolverToken = 0;
+    mSelfCollisionGroupBit = 0;
     mActive = false;
 }
 
+void Ragdoll::moveWithOwner(const glm::mat4& ownerWorld)
+{
+    if (!mActive)
+    {
+        mOwnerWorld = ownerWorld;
+        return;
+    }
+
+    const glm::vec3 oldPosition(mOwnerWorld[3]);
+    const glm::vec3 newPosition(ownerWorld[3]);
+    const glm::quat oldOrientation = transformOrientation(mOwnerWorld);
+    glm::quat newOrientation = transformOrientation(ownerWorld);
+    // q and -q are the same rotation. Keeping them in the same hemisphere
+    // avoids manufacturing a sign-only delta when an upstream transform
+    // decomposition happens to choose the other representation.
+    if (glm::dot(oldOrientation, newOrientation) < 0.0f)
+        newOrientation = -newOrientation;
+
+    const glm::quat deltaOrientation =
+        glm::normalize(newOrientation * glm::conjugate(oldOrientation));
+    const glm::vec3 translationDelta = newPosition - oldPosition;
+    const f32 orientationAlignment = glm::abs(glm::dot(oldOrientation, newOrientation));
+    if (glm::dot(translationDelta, translationDelta) <= 1.0e-12f &&
+        orientationAlignment >= 1.0f - 1.0e-6f)
+    {
+        mOwnerWorld = ownerWorld;
+        return;
+    }
+
+    // This mirrors Jolt Ragdoll::SetPose / BodyInterface::
+    // SetPositionAndRotation and Bullet's setCenterOfMassTransform: bodies
+    // are teleported as bodies, never driven toward the new pose with a
+    // constraint-breaking velocity. Rotating every world-space velocity by
+    // the same frame delta preserves the motion the doll already had.
+    for (Part& p : mParts)
+    {
+        if (!p.resolved())
+            continue;
+        RigidBody& body = p.rigidBody;
+        body.setPosition(newPosition + deltaOrientation * (body.position() - oldPosition));
+        body.setOrientation(glm::normalize(deltaOrientation * body.orientation()));
+        body.setVelocity(deltaOrientation * body.velocity());
+        body.setAngularVelocity(deltaOrientation * body.angularVelocity());
+        body.setAwake(true);
+    }
+    // Jolt's Ragdoll::ResetWarmStart() does the same after a SetPose-style
+    // teleport. In particular, each joint's cached linear impulse is in
+    // world space; applying it unchanged after rotating the whole doll would
+    // create the kick this operation exists to avoid.
+    for (HingeJoint& joint : mHingeJoints)
+        joint.resetWarmStart();
+    for (ConeTwistJoint& joint : mConeTwistJoints)
+        joint.resetWarmStart();
+    mOwnerWorld = ownerWorld;
+}
+
 void Ragdoll::writePose(std::vector<Radion::LocalPose>& localPose) const
+{
+    writePose(localPose, mOwnerWorld);
+}
+
+void Ragdoll::writePose(std::vector<Radion::LocalPose>& localPose,
+                        const glm::mat4& ownerWorld) const
 {
     if (!mActive)
         return;
@@ -855,7 +988,7 @@ void Ragdoll::writePose(std::vector<Radion::LocalPose>& localPose) const
     // default constructor happens to leave on the stack.
     std::array<glm::mat4, static_cast<usize>(RagdollPart::Count)> modelOf;
     modelOf.fill(glm::mat4(1.0f));
-    const glm::mat4 invOwner = glm::inverse(mOwnerWorld);
+    const glm::mat4 invOwner = glm::inverse(ownerWorld);
 
     // mWriteOrder guarantees a part's parentPart was already placed into
     // modelOf by the time this part is reached - see its own comment on

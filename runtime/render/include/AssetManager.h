@@ -68,7 +68,7 @@ struct MeshDesc
     f32 params[8]{};
 
     static MeshDesc fromFile(const std::string& file);
-    static MeshDesc box(const glm::vec3& size);
+    static MeshDesc box(const glm::vec3& size, u32 segX = 1, u32 segY = 1, u32 segZ = 1);
     static MeshDesc plane(f32 width, f32 depth, u32 segX, u32 segZ, f32 uvTiles);
     static MeshDesc sphere(f32 radius, u32 rings, u32 slices);
     static MeshDesc cylinder(f32 radius, f32 height, u32 slices);
@@ -351,8 +351,9 @@ public:
 
     // -- procedural primitives
 
-    // Axis-aligned box centred at the origin, full extents in `size`.
-    MeshHandle createBox(const glm::vec3& size);
+    // Axis-aligned box centred at the origin, full extents in `size`. Each
+    // face is a segX/segY/segZ grid along the axes it spans; 1 is a plain quad.
+    MeshHandle createBox(const glm::vec3& size, u32 segX = 1, u32 segY = 1, u32 segZ = 1);
 
     // XZ plane at y=0, segX/segZ subdivisions - needed for per-vertex
     // displacement or per-quad lighting detail.

@@ -228,8 +228,8 @@ public:
 
     // Spawns the physics bodies and the joints between them, positioned and
     // oriented from `globalPose` (model space, e.g. Animator::globalPose())
-    // as seen through `ownerWorld` - the doll's own GameObject transform,
-    // assumed fixed for as long as the ragdoll stays active. `localPose` is
+    // as seen through `ownerWorld` - the doll's own GameObject transform at
+    // the activation instant. `localPose` is
     // the same frame's local pose (e.g. Animator::localPose()); it is only
     // read, to freeze the non-simulated bones (spine, shoulders, neck,
     // wrists, ankles) exactly where the animation left them relative to
@@ -242,12 +242,27 @@ public:
     // call when not active.
     void deactivate();
 
+    // Teleports the active physical doll with its owning GameObject. The
+    // same rigid delta (translation + rotation) is applied to every body,
+    // so all joint anchors remain coincident and no constraint impulse is
+    // needed to pull the doll back together. Linear/angular velocities are
+    // rotated with the frame but no velocity is generated from the distance
+    // moved. Scale is deliberately not applied while active: changing it
+    // requires rebuilding collision shapes, masses and joint anchors.
+    void moveWithOwner(const glm::mat4& ownerWorld);
+
     // Writes this frame's physics-driven local pose into the ten tracked
     // bones of `localPose` (already sized to the skeleton's bone count,
     // e.g. a copy of Animator::localPose()) - every other bone is left
     // untouched. No-op when not active. Call after Scene::stepPhysics(),
     // before handing the result to Animator::setBoneLocalPose().
     void writePose(std::vector<LocalPose>& localPose) const;
+
+    // Same write, converted through an explicitly supplied owner transform.
+    // Usually moveWithOwner() is called before physics and the one-argument
+    // overload is then enough; this overload remains useful to callers that
+    // manage the owner reference frame themselves.
+    void writePose(std::vector<LocalPose>& localPose, const glm::mat4& ownerWorld) const;
 
     RigidBody* body(RagdollPart part)
     {
@@ -289,9 +304,10 @@ public:
         return mParts[static_cast<usize>(part)].boneIndex;
     }
 
-    // Base mask every part's filter starts from before this ragdoll's own
-    // per-pair exclusions are subtracted out of it (group is ignored - each
-    // part gets its own bit, see activate()). Defaults to "collide with
+    // Base mask every part's filter starts from before activate() subtracts
+    // out the ragdoll's own self-collision bit (group is ignored - every
+    // part shares one bit allocated fresh each activate(), see
+    // allocateSelfCollisionGroupBit()). Defaults to "collide with
     // everything"; a caller that wants the whole ragdoll kept off some
     // external category (e.g. a "corpse" layer other queries skip) clears
     // that bit here before activate().
@@ -376,7 +392,8 @@ private:
     // reached through a const Ragdoll*.
     static CollisionShape* computePlacement(Part& p, const glm::vec3& nearPosition,
                                             const glm::vec3& farPosition,
-                                            const glm::vec3& headSpanPosition, f32 partMass,
+                                            const glm::vec3& headSpanPosition,
+                                            const glm::quat& ownerOrientation, f32 partMass,
                                             glm::mat4& outTransform, glm::mat4& outSegmentTransform,
                                             f32& outDensity);
 
@@ -417,6 +434,11 @@ private:
     // asks for them without raising every OTHER scene's cost for it (see
     // Scene.h's own comment on why this is a request, not a global default).
     u32 mSolverToken = 0;
+    // The bit every part's CollisionFilter::group shares while active - 0
+    // while not (0 is never a valid allocated bit, see
+    // allocateSelfCollisionGroupBit()). Released in deactivate(), same
+    // lifetime as mSolverToken.
+    u32 mSelfCollisionGroupBit = 0;
     bool mValid = false;
     bool mActive = false;
 };

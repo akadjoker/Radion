@@ -30,14 +30,10 @@ public:
     // valid() as false is not itself proof the skeleton is still being loaded.
     bool valid() const;
 
-    // Ragdoll::activate() assumes the owner's world transform is fixed for as
-    // long as the ragdoll stays active (Ragdoll.h) - it bakes mOwnerWorld in
-    // at this call and every writePose() converts model-space physics results
-    // back through that same frozen matrix. An owner moved while active (a
-    // parent object animating, say) throws the written pose off by exactly
-    // that movement; nothing here corrects for it, matching the wrapped API.
     // False (no-op) if valid() is false, there is no Animator, or already
-    // active.
+    // active. Physics bodies start from the owner's current world transform;
+    // Scene's pre-physics sync moves the complete body/joint cluster by the
+    // same rigid delta when this object or one of its parents moves later.
     bool activate();
     // Safe even when not active.
     void deactivate();
@@ -98,6 +94,7 @@ public:
 
 private:
     friend class GameObject;
+    friend class Scene;
 
     Ragdoll();
     ~Ragdoll() override;
@@ -106,6 +103,7 @@ private:
     void onLateUpdate(f32 deltaTime) override;
     void onDisable() override;
     void onDestroy() override;
+    void pushOwnerTransform();
 
     Physics::Ragdoll mRagdoll;
     // Reused every onLateUpdate() instead of copying animator->localPose()

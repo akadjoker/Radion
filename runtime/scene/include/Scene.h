@@ -386,6 +386,12 @@ public:
     // before stepPhysics() and are integrated during that step.
     u32 applyRadialImpulse(const glm::vec3& centre, f32 radius, f32 strength,
                            const Physics::QueryFilter& filter = Physics::QueryFilter());
+    // Same falloff and direction, but `speed` is a velocity change in m/s
+    // given to every body regardless of its mass - an articulated body keeps
+    // its parts moving together instead of the light ones outrunning the
+    // heavy ones.
+    u32 applyRadialVelocity(const glm::vec3& centre, f32 radius, f32 speed,
+                            const Physics::QueryFilter& filter = Physics::QueryFilter());
     u32 addRadialForce(const glm::vec3& centre, f32 radius, f32 strength,
                        const Physics::QueryFilter& filter = Physics::QueryFilter());
     u32 addDirectionalForce(const glm::vec3& centre, f32 radius, const glm::vec3& force,
@@ -860,6 +866,11 @@ private:
     std::vector<Light*> mLights;
     std::vector<ReflectionProbe*> mReflectionProbes;
     std::vector<Collider*> mColliders;
+    // Scene-side ragdolls need a dedicated pre-physics pass: a script can
+    // move their owner in the generic component pass regardless of component
+    // registration order, and all internal bodies must see that transform
+    // before this frame's broadphase is built.
+    std::vector<Component*> mRagdolls;
     CollisionWorld mCollisionWorld;
 
     // ----------------------------------------------------------- physics

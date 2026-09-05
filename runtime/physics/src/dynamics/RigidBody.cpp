@@ -665,6 +665,16 @@ f32 RigidBody::capsuleSegmentHalfHeight() const
     return glm::max(mHeight * 0.5f - mRadius, 0.0f);
 }
 
+void RigidBody::setContactObject(Radion::GameObject* object)
+{
+    mContactObject = object;
+}
+
+Radion::GameObject* RigidBody::contactObject() const
+{
+    return mContactObject ? mContactObject : owner();
+}
+
 void RigidBody::setFilter(const CollisionFilter& filter)
 {
     mFilter = filter;

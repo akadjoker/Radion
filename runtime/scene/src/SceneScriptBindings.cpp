@@ -1099,6 +1099,44 @@ static int sceneRaycast(zen::VM* vm, zen::Value* args, int nargs)
     return 1;
 }
 
+// apply_radial_impulse(center, radius, strength) - the script-facing form
+// of Scene's instantaneous area effect. The return value is the number of
+// dynamic bodies reached, which is useful both for gameplay feedback and to
+// distinguish an explosion that fired from one that simply found no target.
+static int sceneApplyRadialImpulse(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    Scene* scene = selfScene(args);
+    if (!scene || nargs < 3 || !isVec3Instance(args[0]))
+    {
+        args[0] = zen::val_int(0);
+        return 1;
+    }
+
+    const glm::vec3 centre = readVec3(args[0]);
+    const f32 radius = static_cast<f32>(zen::to_number(args[1]));
+    const f32 strength = static_cast<f32>(zen::to_number(args[2]));
+    args[0] = zen::val_int(static_cast<s64>(scene->applyRadialImpulse(centre, radius, strength)));
+    return 1;
+}
+
+static int sceneApplyRadialVelocity(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    Scene* scene = selfScene(args);
+    if (!scene || nargs < 3 || !isVec3Instance(args[0]))
+    {
+        args[0] = zen::val_int(0);
+        return 1;
+    }
+
+    const glm::vec3 centre = readVec3(args[0]);
+    const f32 radius = static_cast<f32>(zen::to_number(args[1]));
+    const f32 speed = static_cast<f32>(zen::to_number(args[2]));
+    args[0] = zen::val_int(static_cast<s64>(scene->applyRadialVelocity(centre, radius, speed)));
+    return 1;
+}
+
 // instantiate(path, parent) - parent is optional, same convention as
 // Scene.create(). The returned GameObject resolves correctly even though
 // Prefab::instantiate() only QUEUES the new subtree with the Scene (Prefab.h):
@@ -2482,6 +2520,7 @@ static int fractureGetShardCount(zen::VM* vm, zen::Value* args, int nargs)
     return 1;
 }
 
+
 static void sceneScriptBindingsInit(zen::VM* vm)
 {
     // Match the script-side shape used by Kinetix2D without importing its
@@ -2633,6 +2672,8 @@ static void sceneScriptBindingsInit(zen::VM* vm)
         .method("reparent", sceneReparent, 2)
         .method("get_root", sceneGetRoot, 0)
         .method("raycast", sceneRaycast, 4)
+        .method("apply_radial_impulse", sceneApplyRadialImpulse, 3)
+        .method("apply_radial_velocity", sceneApplyRadialVelocity, 3)
         .method("instantiate", sceneInstantiate, 2)
         .constructable(false)
         .persistent(false)

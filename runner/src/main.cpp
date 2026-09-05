@@ -226,6 +226,15 @@ int main(int argc, char** argv)
 
         const f32 deltaTime = std::min(engine.getWindow().getDeltaTime(), 0.1f);
         scene->update(deltaTime);
+        // The physics debug views come from the engine settings the scene was
+        // saved with; DebugDraw's list is cleared at the start of the update,
+        // so they are emitted after it and before the render.
+        if (engine.debugShowPhysicsShapes)
+            scene->debugDrawPhysicsShapes();
+        if (engine.debugShowPhysicsContacts)
+            scene->debugDrawPhysicsContacts();
+        if (engine.debugShowPhysicsJoints)
+            scene->debugDrawPhysicsJoints();
         engine.render(*scene);
         if (profilerVisible)
             drawProfilerOverlay(engine);

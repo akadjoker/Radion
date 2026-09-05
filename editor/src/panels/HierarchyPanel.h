@@ -35,7 +35,8 @@ private:
         Cone,
         Capsule,
         Torus,
-        Hills
+        Hills,
+        SubdividedCube
     };
 
     // A primitive picked from Create > 3D does not land in the tree right
@@ -52,6 +53,7 @@ private:
         f32 uvTiles = 16.0f;
         int segmentsA = 0;
         int segmentsB = 0;
+        int segmentsC = 0;
         // Hills only: the red channel becomes displacement (0..1 * height
         // scale, dimensions.z below) - dropped from Assets, same drag-drop
         // slot a material's own texture fields use.

@@ -1142,6 +1142,62 @@ bool Narrowphase::convexPlane(const CollisionShape& a, const glm::mat4& transfor
 
     out.normal = -planeNormal;
     out.buildTangents();
+
+    // The face turned towards the plane, not just its deepest vertex. One
+    // point cannot hold a flat shape down: it balances on that corner, tips
+    // onto the next one, and rocks forever. Every other face-against-face
+    // pair here already builds the whole patch and reduces it - the plane was
+    // the one that did not, for boxes as much as for hulls. A sphere or a
+    // capsule falls through to the single point below, which for them is the
+    // whole truth: they really do touch at one point.
+    glm::vec3 polygon[kHullArrayCapacity];
+    u32 count = 0;
+    if (a.type() == ShapeType::ConvexHull)
+    {
+        const ConvexHullShape& hull = static_cast<const ConvexHullShape&>(a);
+        const u32 face = hullIncidentFace(hull, transformA, planeNormal);
+        count = hullFacePolygon(hull, transformA, face, polygon, kHullArrayCapacity);
+    }
+    else if (a.type() == ShapeType::Box)
+    {
+        const BoxShape& box = static_cast<const BoxShape&>(a);
+        const u32 face = incidentFace(box, transformA, planeNormal);
+        glm::vec3 corners[8];
+        box.corners(transformA, corners);
+        const u8* indices = BoxShape::faceCorners(face);
+        count = 4;
+        for (u32 i = 0; i < 4; ++i)
+            polygon[i] = corners[indices[i]];
+    }
+
+    if (count > 0)
+    {
+        glm::vec3 kept[kHullArrayCapacity];
+        f32 depths[kHullArrayCapacity];
+        u32 keptCount = 0;
+        for (u32 i = 0; i < count; ++i)
+        {
+            const f32 depth = planeConstant - glm::dot(planeNormal, polygon[i]);
+            if (depth < -margin)
+                continue;
+            kept[keptCount] = polygon[i] + planeNormal * depth;
+            depths[keptCount] = depth;
+            ++keptCount;
+        }
+        if (keptCount > 0)
+        {
+            out.count = reducePoints(kept, depths, keptCount, out);
+            for (u32 i = 0; i < out.count; ++i)
+            {
+                out.points[i].normalImpulse = 0.0f;
+                out.points[i].tangentImpulse[0] = 0.0f;
+                out.points[i].tangentImpulse[1] = 0.0f;
+            }
+            if (out.count > 0)
+                return true;
+        }
+    }
+
     out.count = 1;
     out.points[0].position = vertex - distance * planeNormal;
     out.points[0].penetration = -distance;

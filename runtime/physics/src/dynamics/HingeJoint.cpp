@@ -31,15 +31,6 @@ f32 rotationAngleAroundAxis(const glm::quat& q, const glm::vec3& axis)
     return 2.0f * std::atan(glm::dot(glm::vec3(q.x, q.y, q.z), axis) / q.w);
 }
 
-f32 centerAngleAroundZero(f32 angle)
-{
-    while (angle < -glm::pi<f32>())
-        angle += glm::two_pi<f32>();
-    while (angle > glm::pi<f32>())
-        angle -= glm::two_pi<f32>();
-    return angle;
-}
-
 glm::quat invInitialOrientationXZ(const glm::vec3& xAxisA, const glm::vec3& zAxisA,
                                   const glm::vec3& xAxisB, const glm::vec3& zAxisB)
 {
@@ -153,6 +144,15 @@ void HingeJoint::setLimits(f32 minAngle, f32 maxAngle)
     mLimitsMin = glm::clamp(minAngle, -glm::pi<f32>(), 0.0f);
     mLimitsMax = glm::clamp(maxAngle, 0.0f, glm::pi<f32>());
     mHasLimits = mLimitsMin > -glm::pi<f32>() || mLimitsMax < glm::pi<f32>();
+}
+
+void HingeJoint::resetWarmStart()
+{
+    mTotalPositionImpulse = glm::vec3(0.0f);
+    mTotalHingeRotationImpulse = glm::vec2(0.0f);
+    mTotalLimitImpulse = 0.0f;
+    mTotalMotorImpulse = 0.0f;
+    mPreviousDuration = 0.0f;
 }
 
 f32 HingeJoint::minAngle() const
@@ -322,16 +322,22 @@ void HingeJoint::calculateAxisAndAngle()
 
 f32 HingeJoint::smallestAngleToLimit() const
 {
-    const f32 distanceToMin = centerAngleAroundZero(mTheta - mLimitsMin);
-    const f32 distanceToMax = centerAngleAroundZero(mTheta - mLimitsMax);
-    return std::abs(distanceToMin) < std::abs(distanceToMax) ? distanceToMin : distanceToMax;
+    // Limits describe a non-wrapping interval inside [-pi, pi]. Choosing the
+    // numerically nearest endpoint *around the circle* makes a large
+    // violation below min jump through -pi/+pi and land on max instead. For
+    // a ragdoll knee constrained to [0, 2.4], an impact reaching -2.5 rad
+    // therefore snapped the shin to +2.4 rad — the opposite side of the
+    // body. Correct the endpoint whose side was actually violated.
+    if (mTheta < mLimitsMin)
+        return mTheta - mLimitsMin;
+    if (mTheta > mLimitsMax)
+        return mTheta - mLimitsMax;
+    return 0.0f;
 }
 
 bool HingeJoint::minLimitClosest() const
 {
-    const f32 distanceToMin = centerAngleAroundZero(mTheta - mLimitsMin);
-    const f32 distanceToMax = centerAngleAroundZero(mTheta - mLimitsMax);
-    return std::abs(distanceToMin) < std::abs(distanceToMax);
+    return mTheta <= mLimitsMin;
 }
 
 void HingeJoint::calculateLimitProperties(f32 duration)

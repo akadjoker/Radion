@@ -18,7 +18,9 @@
 #include "NavMeshSurface.h"
 #include "ObstacleComponent.h"
 #include "PlaneCollider.h"
+#include "RagdollComponent.h"
 #include "SphereCollider.h"
+#include "ZenBehaviour.h"
 #include "Octree.h"
 #include "ParticleEffectPool.h"
 #include "GPUProfiler.h"
@@ -598,6 +600,12 @@ void Scene::update(f32 deltaTime)
     // falls while it is being placed and Play starts from where it was left.
     {
         RADION_PROFILE_SCOPE("Physics step");
+        for (Component* component : mRagdolls)
+        {
+            Radion::Ragdoll* ragdoll = static_cast<Radion::Ragdoll*>(component);
+            if (ragdoll->active() && ragdoll->owner()->isActiveInHierarchy())
+                ragdoll->pushOwnerTransform();
+        }
         for (Physics::RigidBody* body : mRigidBodies)
             if (body->simulating() && body->ownerMoved())
                 body->pushOwnerPose();
@@ -1839,6 +1847,9 @@ void Scene::componentAdded(Component* component)
     case ComponentType::RigidBody:
         addBody(*static_cast<Physics::RigidBody*>(component));
         break;
+    case ComponentType::Ragdoll:
+        mRagdolls.push_back(component);
+        break;
     case ComponentType::Joint:
         mJointComponents.push_back(static_cast<Physics::Joint*>(component));
         break;
@@ -1952,6 +1963,9 @@ void Scene::componentRemoved(Component* component)
         break;
     case ComponentType::RigidBody:
         removeBody(*static_cast<Physics::RigidBody*>(component));
+        break;
+    case ComponentType::Ragdoll:
+        removePointer(mRagdolls, component);
         break;
     case ComponentType::Joint:
         removePointer(mJointComponents, static_cast<Physics::Joint*>(component));
@@ -3336,13 +3350,24 @@ void Scene::stepPhysics(f32 duration)
     dispatchContactEvents();
 }
 
+// on_collision(self, other, began) on the script of whichever of the two
+// bodies owns one. CollisionWorld already does this for Collider pairs, but a
+// RigidBody contact went nowhere near a script before this: a physical box
+// being hit is exactly the case a script has to hear about.
+static void notifyBodyScript(Physics::RigidBody* body, GameObject* otherObject, bool began)
+{
+    GameObject* object = body ? body->contactObject() : nullptr;
+    if (!object || object->disposed())
+        return;
+    if (ZenBehaviour* behaviour = object->findComponent<ZenBehaviour>())
+        behaviour->callCollision(otherObject, began);
+}
+
+
 void Scene::dispatchContactEvents()
 {
-    if (!mContactEventCallback || mContactEventQueue.empty())
-    {
-        mContactEventQueue.clear();
+    if (mContactEventQueue.empty())
         return;
-    }
 
     // Callbacks are deliberately outside the simulation lock. A body removed
     // by one callback is scrubbed from the events still queued behind it, so
@@ -3352,8 +3377,18 @@ void Scene::dispatchContactEvents()
     for (usize i = 0; i < mContactEventsDispatching.size(); ++i)
     {
         const ContactEventInfo& info = mContactEventsDispatching[i];
-        if (info.bodyA && info.bodyB && mContactEventCallback)
+        if (!info.bodyA || !info.bodyB)
+            continue;
+        if (mContactEventCallback)
             mContactEventCallback(info, mContactEventUserData);
+        // Only the frame the two touch, not every frame they stay touching:
+        // a script that breaks a box wants the hit, not a running count of
+        // the box resting on the floor.
+        if (info.event == Physics::ContactEvent::Enter && !mRunningInEditor)
+        {
+            notifyBodyScript(info.bodyA, info.bodyB->contactObject(), true);
+            notifyBodyScript(info.bodyB, info.bodyA->contactObject(), true);
+        }
     }
     mDispatchingContactEvents = false;
     mContactEventsDispatching.clear();
@@ -3697,6 +3732,29 @@ u32 Scene::applyRadialImpulse(const glm::vec3& centre, f32 radius, f32 strength,
         if (weight <= 0.0f)
             continue;
         body->applyLinearImpulse(direction * (strength * weight));
+        ++affected;
+    }
+    return affected;
+}
+
+u32 Scene::applyRadialVelocity(const glm::vec3& centre, f32 radius, f32 speed,
+                               const QueryFilter& filter)
+{
+    if (!finiteVector(centre) || !(radius > 0.0f) || !std::isfinite(radius) ||
+        !std::isfinite(speed) || speed == 0.0f)
+        return 0;
+
+    u32 affected = 0;
+    for (RigidBody* body : mRigidBodies)
+    {
+        if (!body->enabled() || !body->isDynamic() || !filter.accepts(body, body->filter()))
+            continue;
+
+        glm::vec3 direction;
+        const f32 weight = radialWeight(centre, body->position(), radius, &direction);
+        if (weight <= 0.0f)
+            continue;
+        body->applyLinearImpulse(direction * (speed * weight * body->mass()));
         ++affected;
     }
     return affected;

@@ -91,6 +91,20 @@ void GamePanel::onImGui()
                                                             : static_cast<u32>(available.x);
     const u32 height = presets[mResolutionPreset].height != 0 ? presets[mResolutionPreset].height
                                                               : static_cast<u32>(available.y);
+    // The same physics debug views the Scene view draws, emitted here
+    // instead while Game is the live one: DebugDraw's list is frame-wide and
+    // whichever view is rendering is the one that consumes it, so seeing the
+    // shapes while the game runs means emitting them from this panel.
+    if (live)
+    {
+        if (app().engine().debugShowPhysicsShapes)
+            scene.debugDrawPhysicsShapes();
+        if (app().engine().debugShowPhysicsContacts)
+            scene.debugDrawPhysicsContacts();
+        if (app().engine().debugShowPhysicsJoints)
+            scene.debugDrawPhysicsJoints();
+    }
+
     RenderTextureSettings settings;
     settings.outputIndex = 1;
     if (live && scene.activeCamera() &&

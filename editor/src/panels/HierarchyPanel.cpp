@@ -376,6 +376,8 @@ void HierarchyPanel::drawCreateMenu(GameObject* parent)
     {
         if (ImGui::MenuItem("Cube"))
             queuePendingPrimitive(PrimitiveKind::Cube, parent);
+        if (ImGui::MenuItem("Subdivided Cube"))
+            queuePendingPrimitive(PrimitiveKind::SubdividedCube, parent);
         if (ImGui::MenuItem("Sphere"))
             queuePendingPrimitive(PrimitiveKind::Sphere, parent);
         if (ImGui::MenuItem("Plane"))
@@ -1132,6 +1134,11 @@ void HierarchyPanel::queuePendingPrimitive(PrimitiveKind kind, GameObject* paren
         mPendingPrimitive.segmentsA = 64;
         mPendingPrimitive.segmentsB = 64;
         break;
+    case PrimitiveKind::SubdividedCube:
+        mPendingPrimitive.segmentsA = 4;
+        mPendingPrimitive.segmentsB = 4;
+        mPendingPrimitive.segmentsC = 4;
+        break;
     case PrimitiveKind::Cube:
         break;
     }
@@ -1142,8 +1149,8 @@ void HierarchyPanel::queuePendingPrimitive(PrimitiveKind kind, GameObject* paren
 // created. Cancel (or dismissing the popup) leaves the scene untouched.
 void HierarchyPanel::drawPendingPrimitivePopup()
 {
-    static const char* kPrimitiveNames[] = {"Cube",    "Sphere", "Plane", "Cylinder",
-                                            "Cone",    "Capsule", "Torus", "Hills"};
+    static const char* kPrimitiveNames[] = {"Cube", "Sphere",  "Plane", "Cylinder",      "Cone",
+                                            "Capsule", "Torus", "Hills", "Subdivided Cube"};
 
     if (mPendingPrimitive.open)
         ImGui::OpenPopup("Create Primitive##HierarchyPendingPrimitive");
@@ -1162,6 +1169,20 @@ void HierarchyPanel::drawPendingPrimitivePopup()
         ImGui::DragFloat("Width", &mPendingPrimitive.dimensions.x, 0.05f, 0.01f, 10000.0f);
         ImGui::DragFloat("Height", &mPendingPrimitive.dimensions.y, 0.05f, 0.01f, 10000.0f);
         ImGui::DragFloat("Depth", &mPendingPrimitive.dimensions.z, 0.05f, 0.01f, 10000.0f);
+        break;
+    case PrimitiveKind::SubdividedCube:
+        ImGui::DragFloat("Width", &mPendingPrimitive.dimensions.x, 0.05f, 0.01f, 10000.0f);
+        ImGui::DragFloat("Height", &mPendingPrimitive.dimensions.y, 0.05f, 0.01f, 10000.0f);
+        ImGui::DragFloat("Depth", &mPendingPrimitive.dimensions.z, 0.05f, 0.01f, 10000.0f);
+        ImGui::DragInt("Segments X", &mPendingPrimitive.segmentsA, 0.2f, 1, 256);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Quads along the width on every face spanning X. 1 is a plain quad.");
+        ImGui::DragInt("Segments Y", &mPendingPrimitive.segmentsB, 0.2f, 1, 256);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Quads along the height on every face that spans Y.");
+        ImGui::DragInt("Segments Z", &mPendingPrimitive.segmentsC, 0.2f, 1, 256);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Quads along the depth on every face that spans Z.");
         break;
     case PrimitiveKind::Sphere:
         ImGui::DragFloat("Radius", &mPendingPrimitive.dimensions.x, 0.05f, 0.01f, 10000.0f);
@@ -1228,6 +1249,12 @@ void HierarchyPanel::drawPendingPrimitivePopup()
         {
         case PrimitiveKind::Cube:
             handle = assets.createBox(mPendingPrimitive.dimensions);
+            break;
+        case PrimitiveKind::SubdividedCube:
+            handle = assets.createBox(mPendingPrimitive.dimensions,
+                                      static_cast<u32>(mPendingPrimitive.segmentsA),
+                                      static_cast<u32>(mPendingPrimitive.segmentsB),
+                                      static_cast<u32>(mPendingPrimitive.segmentsC));
             break;
         case PrimitiveKind::Sphere:
             handle = assets.createSphere(mPendingPrimitive.dimensions.x,

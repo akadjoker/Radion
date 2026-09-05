@@ -11,6 +11,7 @@
 
 namespace Radion
 {
+class GameObject;
 class Scene;
 }
 
@@ -358,6 +359,14 @@ public:
     // setCapsule() body has nothing tracked and returns immediately.
     void refreshColliderShapeIfMoved();
 
+    // The GameObject a contact on this body should be reported against. A
+    // body added to an object through the component system answers with that
+    // object on its own; one built by hand - a Ragdoll part, a
+    // CharacterRigidBody - has no owner at all, and whoever builds it says
+    // here which object it stands for. Null means "nothing to report".
+    void setContactObject(Radion::GameObject* object);
+    Radion::GameObject* contactObject() const;
+
     void setFilter(const CollisionFilter& filter);
     const CollisionFilter& filter() const
     {
@@ -471,6 +480,7 @@ private:
     glm::vec3 mHalfExtents{0.5f};
     f32 mHeight = 1.0f;
     CollisionFilter mFilter;
+    Radion::GameObject* mContactObject = nullptr;
     f32 mFriction = 0.5f;
     f32 mRestitution = 0.0f;
     bool mEnabled = true;

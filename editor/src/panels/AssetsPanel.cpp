@@ -1589,7 +1589,7 @@ void AssetsPanel::onImGui()
             // A context/import popup can be above the asset grid. Close it at
             // the exact moment dragging starts so the payload can reach a
             // Terrain drop target in the Inspector.
-            ImGui::ClosePopupToLevel(0, true);
+            ImGui::ClosePopupsOverWindow(nullptr, true);
             ImGui::SetDragDropPayload(kAssetFileDragPayload, relPath.data(), relPath.size());
             ImGui::TextUnformatted(relPath.c_str());
             ImGui::EndDragDropSource();

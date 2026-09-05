@@ -5445,7 +5445,12 @@ nlohmann::json writeRagdoll(Ragdoll& ragdoll)
     nlohmann::json json;
     json["type"] = "Ragdoll";
     json["version"] = 2;
-    json["active"] = ragdoll.active();
+    // Every component's `active` field means Enabled. Ragdoll::active()
+    // deliberately reports whether its physics bodies are simulating and
+    // hides Component::active(), so qualify the base call here. Otherwise a
+    // perfectly enabled, not-yet-triggered scripted ragdoll saves as false
+    // and reload disables the component before the script can use it.
+    json["active"] = ragdoll.Component::active();
     json["collisionMask"] = ragdoll.collisionMask();
     json["activateOnStart"] = ragdoll.activateOnStart();
     json["totalMass"] = ragdoll.physics().totalMass();

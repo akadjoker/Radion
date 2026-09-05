@@ -7,20 +7,9 @@
 namespace Radion::Physics
 {
 
-// Port of Jolt's SwingTwistConstraint (fisica/JoltPhysics-5.5.0/Jolt/Physics/
-// Constraints/SwingTwistConstraint.h/.cpp), narrowed to the cone swing shape
-// (SwingTwistConstraintPart.h's ESwingType::Cone branch only - Pyramid, the
-// asymmetric-per-axis shape, is not ported). Decomposes the relative
-// rotation in constraint space into swing*twist (constraint-space X is the
-// twist axis, Y/Z the swing plane, exactly as Quat::GetSwingTwist does),
-// clamps swing to an elliptic cone (half-angles swingLimitY/swingLimitZ) and
-// twist to [twistMin, twistMax], and drives both limits plus the ball-socket
-// anchor through this engine's own per-axis AngleConstraintPart-style
-// solve (the same one-DOF effective-mass/impulse-clamp pattern HingeJoint
-// already uses for its own limit) rather than Jolt's solver. The position
-// solve corrects swing and twist axes one at a time (HingeJoint's own
-// pattern) instead of Jolt's single 3-DOF RotationEulerConstraintPart -
-// deliberate, reported deviation; see the porting report.
+// Swing/twist is decomposed in the joint's constraint frame: local X is the
+// twist axis, local Y/Z span the swing cone. Keeping that frame explicit is
+// what makes the limits independent of the bodies' orientation in world.
 class ConeTwistJoint final : public Joint
 {
 public:
@@ -58,6 +47,9 @@ public:
 
     // Twist limit around the constraint-space X axis, radians.
     void setTwistLimits(f32 minAngle, f32 maxAngle);
+    // See HingeJoint::resetWarmStart(). SetPose-style teleports must not
+    // reuse constraint impulses accumulated in the previous world frame.
+    void resetWarmStart();
     f32 twistMinAngle() const;
     f32 twistMaxAngle() const;
 
@@ -87,7 +79,6 @@ private:
     glm::vec3 mLocalPlaneAxisA{0.0f, 0.0f, 1.0f};
     glm::vec3 mLocalTwistAxisB{1.0f, 0.0f, 0.0f};
     glm::vec3 mLocalPlaneAxisB{0.0f, 0.0f, 1.0f};
-    glm::quat mInverseInitialOrientation{1.0f, 0.0f, 0.0f, 0.0f};
     glm::vec3 mAuthoredTwistAxis{1.0f, 0.0f, 0.0f};
     glm::vec3 mAuthoredPlaneAxis{0.0f, 0.0f, 1.0f};
 
@@ -101,6 +92,7 @@ private:
     glm::vec3 mWorldTwistAxis{1.0f, 0.0f, 0.0f};
     glm::vec3 mWorldPlaneAxis{0.0f, 0.0f, 1.0f};
     glm::vec3 mWorldNormalAxis{0.0f, 1.0f, 0.0f};
+    glm::quat mConstraintToWorld{1.0f, 0.0f, 0.0f, 0.0f};
 
     // Current swing/twist decomposition of the relative rotation, constraint
     // space (q = q_swing * q_twist, q_swing.x = 0, q_twist.y = q_twist.z = 0).

@@ -75,12 +75,14 @@ void Fracture::setBakeOnFirstBreak(bool bakeOnFirstBreak)
     mBakeOnFirstBreak = bakeOnFirstBreak;
 }
 
-// Only a file-backed mesh has geometry this can read back on the CPU:
+
+// Only a mesh with a recipe has geometry this can read back on the CPU:
 // meshData() only ever holds something for a mesh retained at load time (an
 // opt-in, process-wide toggle, off by default) and never for a mesh uploaded
-// straight from MeshData - so the one path that always works, regardless of
-// that toggle, is re-reading the same file the desc already names. Same
-// reasoning as SoftBody::ensureBuilt().
+// straight from MeshData - so the paths that always work, regardless of
+// that toggle, are re-reading the file the desc names or rebuilding the
+// procedural primitive the desc describes. Same reasoning as
+// SoftBody::ensureBuilt().
 bool Fracture::ensureSourceMesh()
 {
     if (mSourceMeshAttempted)
@@ -93,10 +95,10 @@ bool Fracture::ensureSourceMesh()
         return false;
 
     const MeshDesc& desc = Assets().meshDesc(renderer->mesh());
-    if (desc.source != MeshSource::File)
+    if (desc.source == MeshSource::None)
         return false;
 
-    if (!Assets().importMeshFileData(desc.file, mSourceMesh) || mSourceMesh.positions.empty())
+    if (!Assets().buildMeshData(desc, mSourceMesh) || mSourceMesh.positions.empty())
         return false;
 
     return true;
@@ -166,7 +168,11 @@ bool Fracture::bake()
     if (mBroken)
     {
         if (GameObject* object = owner())
+        {
+            if (Physics::RigidBody* body = object->getComponent<Physics::RigidBody>())
+                body->setEnabled(true);
             object->setActive(true);
+        }
         mBroken = false;
     }
     Geometry::VoronoiShatter::shatter(mSourceMesh.positions, voronoiPoints, mShards);
@@ -180,7 +186,8 @@ bool Fracture::bake()
 // per-face normals: a fracture facet is exactly that, flat, and sharing a
 // smoothed normal across two facets meeting at a hard edge would light the
 // break like it was never there.
-static void buildShardMeshData(const Geometry::Shard& shard, MeshData& outData)
+static void buildShardMeshData(const Geometry::Shard& shard, const glm::vec3& scale,
+                               MeshData& outData)
 {
     outData.clear();
     const int faceCount = static_cast<int>(shard.faces.size());
@@ -193,9 +200,9 @@ static void buildShardMeshData(const Geometry::Shard& shard, MeshData& outData)
         int v2 = edge->getTargetVertex();
         while (v2 != v0)
         {
-            const glm::vec3& a = shard.vertices[static_cast<usize>(v0)];
-            const glm::vec3& b = shard.vertices[static_cast<usize>(v1)];
-            const glm::vec3& c = shard.vertices[static_cast<usize>(v2)];
+            const glm::vec3 a = shard.vertices[static_cast<usize>(v0)] * scale;
+            const glm::vec3 b = shard.vertices[static_cast<usize>(v1)] * scale;
+            const glm::vec3 c = shard.vertices[static_cast<usize>(v2)] * scale;
             const glm::vec3 crossProduct = glm::cross(b - a, c - a);
             const f32 crossLength = glm::length(crossProduct);
             const glm::vec3 normal =
@@ -260,12 +267,20 @@ void Fracture::spawnShards(const glm::vec3* worldImpactPoint, f32 impulse)
     if (totalVolume <= 0.0f)
         totalVolume = 1.0f;
 
+    // Scale is deliberately NOT put on the shard objects: a RigidBody's
+    // transform carries position and rotation only, so a scaled object would
+    // render one size and collide at another. It is baked into the geometry
+    // instead, which the mesh and the collision hull then share.
+    const glm::vec3 ownerScale(glm::length(glm::vec3(ownerTransform[0])),
+                               glm::length(glm::vec3(ownerTransform[1])),
+                               glm::length(glm::vec3(ownerTransform[2])));
+
     MeshData shardData;
     char nameBuffer[64];
     for (usize i = 0; i < mShards.size(); ++i)
     {
         const Geometry::Shard& shard = mShards[i];
-        buildShardMeshData(shard, shardData);
+        buildShardMeshData(shard, ownerScale, shardData);
         if (shardData.indices.empty())
             continue;
         Assets().computeBounds(shardData);
@@ -282,11 +297,23 @@ void Fracture::spawnShards(const glm::vec3* worldImpactPoint, f32 impulse)
         }
         const glm::vec3 worldCentroid = glm::vec3(ownerTransform * glm::vec4(shard.centroid, 1.0f));
         shardObject->setGlobalPosition(worldCentroid);
+        // The shard geometry is in the original mesh's own local axes, so it
+        // has to keep the original's orientation and scale - a rotated or
+        // scaled object would otherwise break into pieces that snap back to
+        // world axes and unit size.
+        shardObject->setGlobalRotation(glm::quat_cast(glm::mat3(
+            glm::normalize(glm::vec3(ownerTransform[0])), glm::normalize(glm::vec3(ownerTransform[1])),
+            glm::normalize(glm::vec3(ownerTransform[2])))));
 
         if (MeshRenderer* shardRenderer = shardObject->addComponent<MeshRenderer>(shardMesh))
             shardRenderer->setMaterialOverride(0, material);
 
-        Physics::ConvexHullShape* shape = new Physics::ConvexHullShape(shard);
+        // The same scaled geometry the mesh above was built from, so the hull
+        // the solver uses is exactly the shape that is drawn.
+        Geometry::Shard scaledShard = shard;
+        for (glm::vec3& vertex : scaledShard.vertices)
+            vertex *= ownerScale;
+        Physics::ConvexHullShape* shape = new Physics::ConvexHullShape(scaledShard);
         mShardShapes.push_back(shape);
 
         const f32 mass = glm::max(shard.volume, 0.0f) / totalVolume * mTotalMass;
@@ -294,6 +321,13 @@ void Fracture::spawnShards(const glm::vec3* worldImpactPoint, f32 impulse)
         {
             body->setMass(glm::max(mass, 0.001f));
             body->setShape(shape);
+            // A body is born at the origin with no rotation and only syncs
+            // from its object once that object is seen to move - a shard that
+            // lands exactly where it was spawned would simulate its first
+            // steps somewhere else entirely. Placed here so the very first
+            // broadphase reads the pose the shard actually has.
+            body->setPosition(shardObject->globalPosition());
+            body->setOrientation(shardObject->globalRotation());
             body->setInertiaTensor(shape->inertia(body->mass()));
             body->setBodyType(Physics::BodyType::Dynamic);
             if (!mShardsCollideEachOther)
@@ -318,6 +352,11 @@ void Fracture::spawnShards(const glm::vec3* worldImpactPoint, f32 impulse)
         mShardObjects[i] = shardObject;
     }
 
+    // setActive() is a flag on the object; the body is registered with the
+    // Scene's simulation independently of it and would go on colliding with
+    // everything as an invisible wall standing where the shards now lie.
+    if (Physics::RigidBody* body = object->getComponent<Physics::RigidBody>())
+        body->setEnabled(false);
     object->setActive(false);
     mBroken = true;
 }

@@ -113,6 +113,7 @@ public:
         return mBakeOnFirstBreak;
     }
 
+
 private:
     friend class GameObject;
 

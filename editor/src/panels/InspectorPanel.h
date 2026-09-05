@@ -41,7 +41,8 @@ private:
         Cylinder,
         Cone,
         Capsule,
-        Torus
+        Torus,
+        SubdividedCube
     };
 
     struct PrimitiveSettings
@@ -50,6 +51,7 @@ private:
         f32 uvTiles = 1.0f;
         int segmentsA = 0;
         int segmentsB = 0;
+        int segmentsC = 0;
     };
 
     // One GameObject reference field: the current target's name, a drop

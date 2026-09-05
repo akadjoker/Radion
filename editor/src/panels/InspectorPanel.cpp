@@ -267,7 +267,13 @@ bool createAnimator(GameObject& object, const std::string& skeletonFile,
 bool drawComponentHeader(EditorApplication& app, const char* label, Component& component)
 {
     ImGui::PushID(label);
-    ImGui::BulletText("%s", label);
+    // A rule and a gap above every component: an object carrying a material,
+    // a Fracture, a collider and a body runs their fields into one another
+    // otherwise, with nothing to say where one ends and the next starts.
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+    ImGui::TextColored(ImVec4(0.55f, 0.78f, 1.0f, 1.0f), "%s", label);
     ImGui::SameLine();
     bool active = component.active();
     if (ImGui::Checkbox("Enabled", &active))
@@ -294,6 +300,7 @@ void drawComponentInstances(GameObject& object, EditorApplication& app, Componen
             toRemove = &component;
         else
             draw(component);
+        ImGui::Spacing();
         ImGui::PopID();
     });
 }
@@ -5898,6 +5905,11 @@ void InspectorPanel::resetPrimitiveSettings(PrimitiveKind kind)
     {
     case PrimitiveKind::Cube:
         break;
+    case PrimitiveKind::SubdividedCube:
+        mPrimitiveSettings.segmentsA = 4;
+        mPrimitiveSettings.segmentsB = 4;
+        mPrimitiveSettings.segmentsC = 4;
+        break;
     case PrimitiveKind::Sphere:
         mPrimitiveSettings.dimensions.x = 0.5f;
         mPrimitiveSettings.segmentsA = 16;
@@ -5933,7 +5945,7 @@ void InspectorPanel::resetPrimitiveSettings(PrimitiveKind kind)
 void InspectorPanel::drawMeshRenderer(GameObject& object, MeshRenderer& renderer)
 {
     static const char* kPrimitiveNames[] = {"Cube", "Sphere",  "Plane", "Cylinder",
-                                            "Cone", "Capsule", "Torus"};
+                                            "Cone", "Capsule", "Torus", "Subdivided Cube"};
 
     AssetManager& assets = AssetManager::getSingleton();
     const MeshDesc& mesh = assets.meshDesc(renderer.mesh());
@@ -5983,6 +5995,20 @@ void InspectorPanel::drawMeshRenderer(GameObject& object, MeshRenderer& renderer
         ImGui::DragFloat("Height", &mPrimitiveSettings.dimensions.y, 0.05f, 0.01f, 10000.0f);
         ImGui::DragFloat("Depth", &mPrimitiveSettings.dimensions.z, 0.05f, 0.01f, 10000.0f);
         break;
+    case PrimitiveKind::SubdividedCube:
+        ImGui::DragFloat("Width", &mPrimitiveSettings.dimensions.x, 0.05f, 0.01f, 10000.0f);
+        ImGui::DragFloat("Height", &mPrimitiveSettings.dimensions.y, 0.05f, 0.01f, 10000.0f);
+        ImGui::DragFloat("Depth", &mPrimitiveSettings.dimensions.z, 0.05f, 0.01f, 10000.0f);
+        ImGui::DragInt("Segments X", &mPrimitiveSettings.segmentsA, 0.2f, 1, 256);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Quads along the width on every face spanning X. 1 is a plain quad.");
+        ImGui::DragInt("Segments Y", &mPrimitiveSettings.segmentsB, 0.2f, 1, 256);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Quads along the height on every face that spans Y.");
+        ImGui::DragInt("Segments Z", &mPrimitiveSettings.segmentsC, 0.2f, 1, 256);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Quads along the depth on every face that spans Z.");
+        break;
     case PrimitiveKind::Sphere:
         ImGui::DragFloat("Radius", &mPrimitiveSettings.dimensions.x, 0.05f, 0.01f, 10000.0f);
         ImGui::DragInt("Rings", &mPrimitiveSettings.segmentsA, 0.2f, 3, 128);
@@ -6023,6 +6049,12 @@ void InspectorPanel::drawMeshRenderer(GameObject& object, MeshRenderer& renderer
         {
         case PrimitiveKind::Cube:
             handle = assets.createBox(mPrimitiveSettings.dimensions);
+            break;
+        case PrimitiveKind::SubdividedCube:
+            handle = assets.createBox(mPrimitiveSettings.dimensions,
+                                      static_cast<u32>(mPrimitiveSettings.segmentsA),
+                                      static_cast<u32>(mPrimitiveSettings.segmentsB),
+                                      static_cast<u32>(mPrimitiveSettings.segmentsC));
             break;
         case PrimitiveKind::Sphere:
             handle = assets.createSphere(mPrimitiveSettings.dimensions.x,
@@ -8071,8 +8103,8 @@ void InspectorPanel::drawFractureComponent(Fracture& fracture)
 
     ImGui::TextWrapped("Pre-shatters the owner's own MeshRenderer mesh into convex Voronoi "
                       "cells, then swaps the intact object for one physical piece per cell on "
-                      "Break. Needs a file-backed mesh; a primitive or a mesh with no file has "
-                      "no CPU geometry to shatter.");
+                      "Break. Needs a file-backed mesh or a primitive; a mesh uploaded straight "
+                      "from memory has no CPU geometry to shatter.");
 
     int cellCount = static_cast<int>(fracture.cellCount());
     if (ImGui::DragInt("Cell Count", &cellCount, 1.0f, 2, 200))

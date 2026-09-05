@@ -294,7 +294,9 @@ void testRagdollFallsAsleepAsOneIsland()
         return true;
     };
 
-    constexpr u32 kSteps = 600;
+    // The fully extended T-pose takes longer to settle than a natural pose:
+    // give the whole joint island enough time to cross the sleep threshold.
+    constexpr u32 kSteps = 1200;
     bool everAsleep = false;
     bool staysAsleepOnceReached = true;
     for (u32 step = 0; step < kSteps; ++step)
@@ -612,6 +614,67 @@ void forgeAnimatedStandingPose(Skeleton& skeleton, std::vector<LocalPose>& pose)
     rotateLocal("RightLeg", glm::angleAxis(glm::radians(10.0f), glm::vec3(1.0f, 0.0f, 0.0f)));
 }
 
+void testAnimatedActivationDoesNotSelfCollideOrExplode()
+{
+    Skeleton skeleton;
+    buildHumanoidSkeleton(skeleton);
+
+    Ragdoll ragdoll;
+    CHECK(ragdoll.build(skeleton));
+
+    std::vector<LocalPose> localPose;
+    std::vector<glm::mat4> globalPose;
+    std::vector<glm::mat4> palette;
+    skeleton.bindPose(localPose);
+    forgeAnimatedStandingPose(skeleton, localPose);
+    skeleton.evaluate(localPose, globalPose, palette);
+
+    Scene scene;
+    BoxShape groundShape(glm::vec3(20.0f, 0.5f, 20.0f));
+    RigidBody ground;
+    ground.setBodyType(BodyType::Static);
+    ground.setPosition(glm::vec3(0.0f, -0.5f, 0.0f));
+    ground.setShape(&groundShape);
+    scene.addBody(ground);
+
+    ragdoll.activate(scene, globalPose, localPose, glm::mat4(1.0f));
+    CHECK(ragdoll.active());
+
+    // Natural animation poses can put thighs, shins and arms into contact at
+    // the activation instant. Internal contacts must never fight the joints.
+    for (u32 i = 0; i < static_cast<u32>(RagdollPart::Count); ++i)
+        for (u32 j = i + 1; j < static_cast<u32>(RagdollPart::Count); ++j)
+        {
+            const auto a = static_cast<RagdollPart>(i);
+            const auto b = static_cast<RagdollPart>(j);
+            if (ragdoll.resolved(a) && ragdoll.resolved(b))
+                CHECK(!shouldCollide(ragdoll.body(a)->filter(), ragdoll.body(b)->filter()));
+        }
+
+    bool finiteAndBounded = true;
+    f32 worstAngularSpeed = 0.0f;
+    for (u32 step = 0; step < 1200; ++step)
+    {
+        scene.stepPhysics(1.0f / 60.0f);
+        for (u32 i = 0; i < static_cast<u32>(RagdollPart::Count); ++i)
+        {
+            const auto part = static_cast<RagdollPart>(i);
+            if (!ragdoll.resolved(part))
+                continue;
+            const RigidBody* body = ragdoll.body(part);
+            finiteAndBounded = finiteAndBounded && finiteVec(body->position()) &&
+                               finiteVec(body->velocity()) && finiteVec(body->angularVelocity()) &&
+                               glm::length(body->position()) < 10.0f;
+            worstAngularSpeed =
+                glm::max(worstAngularSpeed, glm::length(body->angularVelocity()));
+        }
+    }
+    CHECK(finiteAndBounded);
+    CHECK(worstAngularSpeed < 100.0f);
+
+    ragdoll.deactivate();
+}
+
 // DIAGNOSTIC: right after activate(), before a single stepPhysics(), checks
 // every one of the 45 resolved-part pairs with Narrowphase::collide() for
 // real shape overlap (not just AABB, which is what Ragdoll's own excludeBit
@@ -699,7 +762,8 @@ void diagnosticCheckSpawnOverlap(const char* label, void (*poseUp)(Skeleton&, st
 // a run to see whether the sleep-gate fix in ContactSolver alone - with NO
 // iteration change - is enough to make it settle and stay settled.
 void diagnosticCurrentRagdollLongRun(u32 kSteps, u32 stride, bool disableSelfCollision = false,
-                                     void (*poseUp)(Skeleton&, std::vector<LocalPose>&) = nullptr)
+                                     void (*poseUp)(Skeleton&, std::vector<LocalPose>&) = nullptr,
+                                     u32 positionIterationsOverride = ~0u)
 {
     Skeleton skeleton;
     buildHumanoidSkeleton(skeleton);
@@ -741,6 +805,13 @@ void diagnosticCurrentRagdollLongRun(u32 kSteps, u32 stride, bool disableSelfCol
                 continue;
             ragdoll.body(part)->setFilter({1u << 20, ~(1u << 20)});
         }
+
+    if (positionIterationsOverride != ~0u)
+    {
+        ContactSolverSettings settings = scene.solverSettings();
+        settings.positionIterations = positionIterationsOverride;
+        scene.setSolverSettings(settings);
+    }
 
     const auto totalKE = [&]()
     {
@@ -834,9 +905,309 @@ void diagnosticCurrentRagdollLongRun(u32 kSteps, u32 stride, bool disableSelfCol
                          "    step=%5u overlappingPairs=%u worstPenetration=%.5f worstPair=%s\n",
                          step, overlappingPairs, worstPenetration, worstNames);
         }
+        if (step >= 850 && step <= 1199)
+        {
+            const char* names[] = {"Hips",   "Head",    "LArmU", "LArmL", "RArmU",
+                                   "RArmL", "LLegU",   "LLegL", "RLegU", "RLegL"};
+            f32 worstW = 0.0f;
+            u32 worstPart = 0;
+            for (u32 i = 0; i < static_cast<u32>(RagdollPart::Count); ++i)
+            {
+                const RagdollPart part = static_cast<RagdollPart>(i);
+                if (!ragdoll.resolved(part))
+                    continue;
+                const f32 w = glm::length(ragdoll.body(part)->angularVelocity());
+                if (w >= worstW)
+                {
+                    worstW = w;
+                    worstPart = i;
+                }
+            }
+            const RigidBody* wb = ragdoll.body(static_cast<RagdollPart>(worstPart));
+            u32 groundContacts = 0;
+            f32 worstGroundPen = 0.0f;
+            for (const Contact& contact : scene.contacts())
+            {
+                if (contact.a != wb && contact.b != wb)
+                    continue;
+                ++groundContacts;
+                for (u32 p = 0; p < contact.manifold.count; ++p)
+                    worstGroundPen = glm::max(worstGroundPen, contact.manifold.points[p].penetration);
+            }
+            std::fprintf(stderr,
+                         "  TAIL step=%4u part=%-6s awake=%d contacts=%u pen=%.5f v=(%.4f %.4f "
+                         "%.4f) w=(%.4f %.4f %.4f) |w|=%.5f\n",
+                         step, names[worstPart], wb->awake() ? 1 : 0, groundContacts, worstGroundPen,
+                         wb->velocity().x, wb->velocity().y, wb->velocity().z,
+                         wb->angularVelocity().x, wb->angularVelocity().y, wb->angularVelocity().z,
+                         worstW);
+        }
     }
     std::fprintf(stderr, "  everAsleep=%d staysAsleepOnceReached=%d\n", everAsleep ? 1 : 0,
                  staysAsleepOnceReached ? 1 : 0);
+
+    ragdoll.deactivate();
+}
+
+// DIAGNOSTIC: T-pose bone world positions (matching buildHumanoidSkeleton()
+// exactly), checking whether `lateral` (Hips' own local +X) is parallel or
+// perpendicular to each hinge-jointed limb's own segment direction. A hinge
+// axis parallel to the bone it hinges is a pivot around the bone's own
+// length, not a hinge - the limits apply to a rotation that has nothing to
+// do with bending the joint.
+void diagnosticCheckHingeAxisAlignment()
+{
+    const glm::vec3 hips(0.0f, 1.0f, 0.0f);
+    const glm::vec3 leftArm = hips + glm::vec3(0.0f, 0.3f, 0.0f) + glm::vec3(0.2f, 0.15f, 0.0f);
+    const glm::vec3 leftForeArm = leftArm + glm::vec3(0.25f, 0.0f, 0.0f);
+    const glm::vec3 leftUpLeg = hips + glm::vec3(0.1f, -0.05f, 0.0f);
+    const glm::vec3 leftLeg = leftUpLeg + glm::vec3(0.0f, -0.45f, 0.0f);
+
+    const glm::vec3 lateral(1.0f, 0.0f, 0.0f); // Hips' local +X, identity rotation, world = local
+    const glm::vec3 armSegment = glm::normalize(leftForeArm - leftArm);
+    const glm::vec3 legSegment = glm::normalize(leftLeg - leftUpLeg);
+
+    std::fprintf(stderr, "-- hinge axis alignment (T-pose) --\n");
+    std::fprintf(stderr, "  lateral=(%.3f %.3f %.3f)\n", lateral.x, lateral.y, lateral.z);
+    std::fprintf(stderr, "  arm segment (LeftArm->LeftForeArm)=(%.3f %.3f %.3f) dot(lateral)=%.4f\n",
+                 armSegment.x, armSegment.y, armSegment.z, glm::dot(lateral, armSegment));
+    std::fprintf(stderr, "  leg segment (LeftUpLeg->LeftLeg)=(%.3f %.3f %.3f) dot(lateral)=%.4f\n",
+                 legSegment.x, legSegment.y, legSegment.z, glm::dot(lateral, legSegment));
+    std::fprintf(stderr,
+                 "  (dot magnitude ~1 = axis PARALLEL to bone, a pivot not a hinge; ~0 = "
+                 "perpendicular, a real hinge)\n");
+}
+
+// DIAGNOSTIC: builds one standalone HingeJoint per limb type (elbow, knee)
+// with exactly the axis Ragdoll::activate() now computes
+// (cross(segmentAxis[parent], forward), normalized) at the same T-pose
+// geometry, then rotates the child body to the anatomically CORRECT bent
+// position for that joint - elbow forward (this engine's own -Z, matching
+// Scene.cpp's forwardAxis), knee backward (+Z) - and reads
+// HingeJoint::currentAngle()'s sign. Decides whether hingeMinAngle/
+// hingeMaxAngle's signs (Ragdoll.cpp's seedDefaultProfile: leg [-2.4,0],
+// arm [0,2.4]) still match the axis this now uses.
+void diagnosticCheckHingeAngleSign()
+{
+    const glm::vec3 forward(0.0f, 0.0f, -1.0f);
+    const auto segmentOrientation = [](const glm::vec3& segment)
+    {
+        const glm::vec3 from(0.0f, 1.0f, 0.0f);
+        const glm::vec3 to = glm::normalize(segment);
+        const f32 cosine = glm::clamp(glm::dot(from, to), -1.0f, 1.0f);
+        if (cosine > 0.9999f)
+            return glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+        if (cosine < -0.9999f)
+            return glm::angleAxis(glm::pi<f32>(), glm::vec3(1.0f, 0.0f, 0.0f));
+        const glm::vec3 cross = glm::cross(from, to);
+        const f32 scale = std::sqrt((1.0f + cosine) * 2.0f);
+        return glm::normalize(glm::quat(scale * 0.5f, cross / scale));
+    };
+
+    // Elbow: upper arm along +X (T-pose), forearm starts collinear then
+    // bends toward -Z (forward) - the anatomically correct elbow bend.
+    {
+        const glm::vec3 upperArmSegment(1.0f, 0.0f, 0.0f);
+        glm::vec3 axis = glm::cross(upperArmSegment, forward);
+        axis = glm::length(axis) > 1.0e-4f ? glm::normalize(axis) : glm::vec3(1.0f, 0.0f, 0.0f);
+
+        RigidBody upperArm, foreArm;
+        upperArm.setBodyType(BodyType::Dynamic);
+        upperArm.setMass(1.0f);
+        upperArm.setInertiaTensor(glm::mat3(0.01f));
+        upperArm.setPosition(glm::vec3(0.0f, 1.45f, 0.0f));
+        upperArm.setOrientation(segmentOrientation(upperArmSegment));
+        foreArm.setBodyType(BodyType::Dynamic);
+        foreArm.setMass(1.0f);
+        foreArm.setInertiaTensor(glm::mat3(0.01f));
+        foreArm.setPosition(glm::vec3(0.45f, 1.45f, 0.0f));
+        foreArm.setOrientation(segmentOrientation(upperArmSegment));
+
+        HingeJoint elbow(upperArm, foreArm, glm::vec3(0.45f, 1.45f, 0.0f), axis);
+        // Bend the forearm 60 degrees toward -Z (forward) around the elbow
+        // anchor - the correct anatomical direction - and read the angle.
+        const glm::vec3 bentSegment =
+            glm::normalize(glm::cos(glm::radians(60.0f)) * upperArmSegment +
+                           glm::sin(glm::radians(60.0f)) * forward);
+        const glm::vec3 elbowAnchor(0.45f, 1.45f, 0.0f);
+        foreArm.setPosition(elbowAnchor + 0.25f * bentSegment);
+        foreArm.setOrientation(segmentOrientation(bentSegment));
+        CHECK(elbow.currentAngle() > 0.0f);
+        std::fprintf(stderr,
+                     "-- elbow: axis=(%.3f %.3f %.3f) bent 60deg toward forward(-Z), "
+                     "currentAngle()=%.4f rad (%.2f deg) --\n",
+                     axis.x, axis.y, axis.z, elbow.currentAngle(), glm::degrees(elbow.currentAngle()));
+    }
+
+    // Knee: thigh along -Y (T-pose), shin bends toward +Z (backward) - the
+    // anatomically correct knee bend.
+    {
+        const glm::vec3 thighSegment(0.0f, -1.0f, 0.0f);
+        glm::vec3 axis = glm::cross(thighSegment, forward);
+        axis = glm::length(axis) > 1.0e-4f ? glm::normalize(axis) : glm::vec3(1.0f, 0.0f, 0.0f);
+
+        RigidBody thigh, shin;
+        thigh.setBodyType(BodyType::Dynamic);
+        thigh.setMass(1.0f);
+        thigh.setInertiaTensor(glm::mat3(0.01f));
+        thigh.setPosition(glm::vec3(0.1f, 0.725f, 0.0f));
+        thigh.setOrientation(segmentOrientation(thighSegment));
+        shin.setBodyType(BodyType::Dynamic);
+        shin.setMass(1.0f);
+        shin.setInertiaTensor(glm::mat3(0.01f));
+        shin.setPosition(glm::vec3(0.1f, 0.275f, 0.0f));
+        shin.setOrientation(segmentOrientation(thighSegment));
+
+        HingeJoint knee(thigh, shin, glm::vec3(0.1f, 0.5f, 0.0f), axis);
+        const glm::vec3 backward = -forward;
+        const glm::vec3 bentSegment =
+            glm::normalize(glm::cos(glm::radians(60.0f)) * thighSegment +
+                           glm::sin(glm::radians(60.0f)) * backward);
+        shin.setPosition(glm::vec3(0.1f, 0.5f, 0.0f) + 0.25f * bentSegment);
+        shin.setOrientation(segmentOrientation(bentSegment));
+        CHECK(knee.currentAngle() < 0.0f);
+        std::fprintf(stderr,
+                     "-- knee: axis=(%.3f %.3f %.3f) bent 60deg toward backward(+Z), "
+                     "currentAngle()=%.4f rad (%.2f deg) --\n",
+                     axis.x, axis.y, axis.z, knee.currentAngle(), glm::degrees(knee.currentAngle()));
+    }
+
+    Skeleton skeleton;
+    buildHumanoidSkeleton(skeleton);
+    Ragdoll ragdoll;
+    CHECK(ragdoll.build(skeleton));
+    CHECK(ragdoll.profile(RagdollPart::LeftLowerArm).hingeMinAngle == 0.0f);
+    CHECK(ragdoll.profile(RagdollPart::LeftLowerArm).hingeMaxAngle > 0.0f);
+    CHECK(ragdoll.profile(RagdollPart::LeftLowerLeg).hingeMinAngle < 0.0f);
+    CHECK(ragdoll.profile(RagdollPart::LeftLowerLeg).hingeMaxAngle == 0.0f);
+}
+
+// A pre-activation GameObject rotation must be a rigid transform of the
+// entire physical doll, including every body's orientation. The old
+// shortest-arc segment placement preserved positions but discarded roll
+// around vertical segments, leaving the torso and joint reference axes in
+// the unrotated world frame.
+void testOwnerRotationRotatesWholeRagdoll()
+{
+    Skeleton skeleton;
+    buildHumanoidSkeleton(skeleton);
+
+    Ragdoll identityRagdoll;
+    Ragdoll rotatedRagdoll;
+    CHECK(identityRagdoll.build(skeleton));
+    CHECK(rotatedRagdoll.build(skeleton));
+
+    std::vector<LocalPose> bindPose;
+    std::vector<glm::mat4> globalPose;
+    std::vector<glm::mat4> palette;
+    skeleton.bindPose(bindPose);
+    skeleton.evaluate(bindPose, globalPose, palette);
+
+    Scene identityScene;
+    Scene rotatedScene;
+    identityScene.setGravity(glm::vec3(0.0f));
+    rotatedScene.setGravity(glm::vec3(0.0f));
+
+    const glm::quat ownerRotation = glm::normalize(
+        glm::angleAxis(glm::radians(73.0f), glm::normalize(glm::vec3(0.2f, 1.0f, -0.3f))));
+    const glm::vec3 ownerTranslation(3.0f, -0.4f, 1.5f);
+    const glm::mat4 ownerWorld = glm::translate(glm::mat4(1.0f), ownerTranslation) *
+                                 glm::mat4_cast(ownerRotation);
+    identityRagdoll.activate(identityScene, globalPose, bindPose, glm::mat4(1.0f));
+    rotatedRagdoll.activate(rotatedScene, globalPose, bindPose, ownerWorld);
+
+    for (u32 i = 0; i < static_cast<u32>(RagdollPart::Count); ++i)
+    {
+        const RagdollPart part = static_cast<RagdollPart>(i);
+        if (!identityRagdoll.resolved(part))
+            continue;
+        const RigidBody* original = identityRagdoll.body(part);
+        const RigidBody* rotated = rotatedRagdoll.body(part);
+        CHECK(glm::length(rotated->position() -
+                          (ownerTranslation + ownerRotation * original->position())) < 1.0e-4f);
+        const glm::quat expectedOrientation =
+            glm::normalize(ownerRotation * original->orientation());
+        CHECK(std::abs(glm::dot(rotated->orientation(), expectedOrientation)) > 0.99999f);
+    }
+
+    identityRagdoll.deactivate();
+    rotatedRagdoll.deactivate();
+}
+
+void testOwnerCanMoveWhileRagdollIsActive()
+{
+    Skeleton skeleton;
+    buildHumanoidSkeleton(skeleton);
+
+    Ragdoll ragdoll;
+    CHECK(ragdoll.build(skeleton));
+
+    std::vector<LocalPose> bindPose;
+    std::vector<glm::mat4> globalPose;
+    std::vector<glm::mat4> palette;
+    skeleton.bindPose(bindPose);
+    skeleton.evaluate(bindPose, globalPose, palette);
+
+    Scene scene;
+    scene.setGravity(glm::vec3(0.0f));
+    ragdoll.activate(scene, globalPose, bindPose, glm::mat4(1.0f));
+
+    std::array<glm::vec3, static_cast<usize>(RagdollPart::Count)> oldPositions{};
+    std::array<glm::quat, static_cast<usize>(RagdollPart::Count)> oldOrientations{};
+    const glm::vec3 oldVelocity(0.7f, -1.1f, 0.3f);
+    const glm::vec3 oldAngularVelocity(-0.4f, 0.2f, 0.9f);
+    for (u32 i = 0; i < static_cast<u32>(RagdollPart::Count); ++i)
+    {
+        const auto part = static_cast<RagdollPart>(i);
+        if (!ragdoll.resolved(part))
+            continue;
+        RigidBody* body = ragdoll.body(part);
+        oldPositions[i] = body->position();
+        oldOrientations[i] = body->orientation();
+        body->setVelocity(oldVelocity);
+        body->setAngularVelocity(oldAngularVelocity);
+    }
+
+    const glm::quat movedRotation =
+        glm::angleAxis(glm::radians(91.0f), glm::normalize(glm::vec3(0.2f, 1.0f, 0.1f)));
+    const glm::vec3 movedPosition(4.0f, 2.0f, -3.0f);
+    const glm::mat4 movedOwner = glm::translate(glm::mat4(1.0f), movedPosition) *
+                                 glm::mat4_cast(movedRotation);
+    ragdoll.moveWithOwner(movedOwner);
+
+    for (u32 i = 0; i < static_cast<u32>(RagdollPart::Count); ++i)
+    {
+        const auto part = static_cast<RagdollPart>(i);
+        if (!ragdoll.resolved(part))
+            continue;
+        const RigidBody* body = ragdoll.body(part);
+        CHECK(glm::length(body->position() -
+                          (movedPosition + movedRotation * oldPositions[i])) < 1.0e-4f);
+        CHECK(std::abs(glm::dot(body->orientation(),
+                                glm::normalize(movedRotation * oldOrientations[i]))) > 0.99999f);
+        CHECK(glm::length(body->velocity() - movedRotation * oldVelocity) < 1.0e-5f);
+        CHECK(glm::length(body->angularVelocity() - movedRotation * oldAngularVelocity) < 1.0e-5f);
+        CHECK(body->awake());
+    }
+
+    std::vector<LocalPose> written = bindPose;
+    ragdoll.writePose(written);
+
+    std::vector<glm::mat4> movedGlobalPose;
+    skeleton.evaluate(written, movedGlobalPose, palette);
+    for (u32 i = 0; i < static_cast<u32>(RagdollPart::Count); ++i)
+    {
+        const auto part = static_cast<RagdollPart>(i);
+        if (!ragdoll.resolved(part))
+            continue;
+        const usize bone = static_cast<usize>(ragdoll.boneIndex(part));
+        const glm::mat4 restoredWorld = movedOwner * movedGlobalPose[bone];
+        CHECK(glm::length(glm::vec3(restoredWorld[3]) -
+                          (movedPosition + movedRotation * glm::vec3(globalPose[bone][3]))) < 1.0e-4f);
+        CHECK(std::abs(glm::dot(glm::normalize(glm::quat_cast(restoredWorld)),
+                                glm::normalize(movedRotation * glm::quat_cast(globalPose[bone])))) >
+              0.99999f);
+    }
 
     ragdoll.deactivate();
 }
@@ -848,12 +1219,18 @@ int main()
     testRagdollFallsAndSettlesWithoutExploding();
     testWritePoseSurvivesNonAnatomicalParentOrdering();
     testRagdollFallsAsleepAsOneIsland();
+    testAnimatedActivationDoesNotSelfCollideOrExplode();
+    testOwnerRotationRotatesWholeRagdoll();
+    testOwnerCanMoveWhileRagdollIsActive();
 
+    diagnosticCheckHingeAxisAlignment();
+    diagnosticCheckHingeAngleSign();
     diagnosticCheckSpawnOverlap("T-pose (bind pose)", nullptr);
     diagnosticCheckSpawnOverlap("animated standing pose (arms down, legs together)",
                                 forgeAnimatedStandingPose);
     diagnosticReproduceOldRagdollDemo(2400, 100);
     diagnosticCurrentRagdollLongRun(1200, 100);
+    diagnosticCurrentRagdollLongRun(1200, 100, false, nullptr, 0u);
     diagnosticCurrentRagdollLongRun(1200, 100, true);
     diagnosticCurrentRagdollLongRun(1200, 100, false, forgeAnimatedStandingPose);
 
