@@ -384,6 +384,24 @@ std::string FileSystem::baseName(const std::string& path)
     return withoutExtension(fileName(path));
 }
 
+std::string FileSystem::sanitizeName(const std::string& name)
+{
+    std::string out;
+    out.reserve(name.size());
+    for (const char c : name)
+    {
+        const bool safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                          (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+        if (safe)
+            out.push_back(c);
+        else if (!out.empty() && out.back() != '_')
+            out.push_back('_');
+    }
+    while (!out.empty() && out.back() == '_')
+        out.pop_back();
+    return out.empty() ? std::string("unnamed") : out;
+}
+
 std::string FileSystem::directoryOf(const std::string& path)
 {
     const usize slash = path.find_last_of("/\\");

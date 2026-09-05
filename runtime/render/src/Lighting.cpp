@@ -316,7 +316,7 @@ void Lighting::buildEntities(ShadowCasterSource& casters, FrameContext& frame, D
     }
 }
 
-void Lighting::submitDecals(const DecalSystem& decals)
+void Lighting::submitDecals(DecalSystem& decals)
 {
     mDroppedDecals = 0;
     const u32 total = decals.count();
@@ -356,19 +356,42 @@ void Lighting::submitDecals(const DecalSystem& decals)
         entity.color = decal.color;
         entity.rectangleWidth = decal.normalStrength * decals.normalStrengthScale;
 
-        mMatrices.push_back(DecalSystem::makeProjection(decal));
+        mMatrices.push_back(decals.projection(i));
         mEntities.push_back(entity);
     }
 
-    GPU& gpu = GPU::getSingleton();
-    if (mEntities.size() > entityStart)
-        gpu.updateBuffer(mEntityBuffer, entityStart * sizeof(RenderLight),
-                         (mEntities.size() - entityStart) * sizeof(RenderLight),
-                         mEntities.data() + entityStart);
-    if (mMatrices.size() > matrixStart)
-        gpu.updateBuffer(mMatrixBuffer, matrixStart * sizeof(glm::mat4),
-                         (mMatrices.size() - matrixStart) * sizeof(glm::mat4),
-                         mMatrices.data() + matrixStart);
+    syncEntities(entityStart);
+    syncMatrices(matrixStart);
+}
+
+void Lighting::syncEntities(usize start)
+{
+    const usize count = mEntities.size();
+    if (count <= start)
+        return;
+    const usize bytes = (count - start) * sizeof(RenderLight);
+    if (mUploadedEntities.size() >= count &&
+        std::memcmp(mUploadedEntities.data() + start, mEntities.data() + start, bytes) == 0)
+        return;
+    GPU::getSingleton().updateBuffer(mEntityBuffer, start * sizeof(RenderLight), bytes,
+                                     mEntities.data() + start);
+    mUploadedEntities.resize(count);
+    std::memcpy(mUploadedEntities.data() + start, mEntities.data() + start, bytes);
+}
+
+void Lighting::syncMatrices(usize start)
+{
+    const usize count = mMatrices.size();
+    if (count <= start)
+        return;
+    const usize bytes = (count - start) * sizeof(glm::mat4);
+    if (mUploadedMatrices.size() >= count &&
+        std::memcmp(mUploadedMatrices.data() + start, mMatrices.data() + start, bytes) == 0)
+        return;
+    GPU::getSingleton().updateBuffer(mMatrixBuffer, start * sizeof(glm::mat4), bytes,
+                                     mMatrices.data() + start);
+    mUploadedMatrices.resize(count);
+    std::memcpy(mUploadedMatrices.data() + start, mMatrices.data() + start, bytes);
 }
 
 void Lighting::prepare(ShadowCasterSource& casters, FrameContext& frame, DepthPass& depthPass,
@@ -376,13 +399,8 @@ void Lighting::prepare(ShadowCasterSource& casters, FrameContext& frame, DepthPa
 {
     buildEntities(casters, frame, depthPass, renderShadows);
 
-    GPU& gpu = GPU::getSingleton();
-    if (!mEntities.empty())
-        gpu.updateBuffer(mEntityBuffer, 0, mEntities.size() * sizeof(RenderLight),
-                         mEntities.data());
-    if (!mMatrices.empty())
-        gpu.updateBuffer(mMatrixBuffer, 0, mMatrices.size() * sizeof(glm::mat4),
-                         mMatrices.data());
+    syncEntities(0);
+    syncMatrices(0);
 
     frame.entityBuffer = mEntityBuffer;
     frame.entityMatrixBuffer = mMatrixBuffer;
@@ -482,6 +500,8 @@ void Lighting::shutdown()
     mTileBufferCapacity = 0;
     mEntities.clear();
     mMatrices.clear();
+    mUploadedEntities.clear();
+    mUploadedMatrices.clear();
 }
 
 } // namespace Radion

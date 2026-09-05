@@ -216,16 +216,18 @@ void VolumetricPass::execute(FrameContext& frame, PostProcessStack& post, Lighti
                                             static_cast<f32>(samples), scattering);
     gpu.updateBuffer(mSettingsBlock, 0, sizeof(settings), &settings);
 
-    // Cleared first, always: whichever source runs first overwrites every
-    // pixel, but if the sun is the only one disabled this frame, spot's
+    // The sun's compute stores every pixel, so when it ran there is nothing
+    // to clear. When it did not (disabled, or no cascades this frame) spot's
     // read-write add still needs a defined zero to start from rather than
     // whatever was left from a previous frame.
-    ClearValue clear;
-    clear.bits = ClearColor;
-    gpu.setTarget(mAccumA.target, clear);
+    const bool sunWritten = sunEnabled && runSun(frame, post);
+    if (!sunWritten)
+    {
+        ClearValue clear;
+        clear.bits = ClearColor;
+        gpu.setTarget(mAccumA.target, clear);
+    }
 
-    if (sunEnabled)
-        runSun(frame, post);
     if (spotEnabled && lighting.entityCount() > 0)
         runSpot(frame, post, lighting);
     if (rectEnabled)
@@ -236,10 +238,10 @@ void VolumetricPass::execute(FrameContext& frame, PostProcessStack& post, Lighti
     resolve(frame, post);
 }
 
-void VolumetricPass::runSun(const FrameContext& frame, PostProcessStack& post)
+bool VolumetricPass::runSun(const FrameContext& frame, PostProcessStack& post)
 {
     if (!frame.directionalShadow.valid() || !frame.directionalShadowBlock.valid())
-        return;
+        return false;
 
     GPU& gpu = GPU::getSingleton();
 
@@ -259,6 +261,7 @@ void VolumetricPass::runSun(const FrameContext& frame, PostProcessStack& post)
     gpu.setPipeline(mSunPipeline);
     gpu.dispatch((mAccumA.width + 7) / 8, (mAccumA.height + 7) / 8, 1);
     gpu.barrier(BarrierImageWrite | BarrierTexture);
+    return true;
 }
 
 void VolumetricPass::runSpot(const FrameContext& frame, PostProcessStack& post, Lighting& lighting)

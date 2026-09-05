@@ -133,6 +133,21 @@ bool AssetManager::importAnimation(const std::string& file, const Skeleton& skel
     return false;
 }
 
+bool AssetManager::importAnimations(const std::string& file, const Skeleton& skeleton,
+                                    std::vector<AnimationClip>& clips, bool keepRootMotion)
+{
+    clips.clear();
+    const std::string extension = lowerExtension(file);
+    if (extension == "gltf" || extension == "glb")
+        return loadGltfAnimations(file, FileSystem::getSingleton(), skeleton, clips);
+
+    AnimationClip clip;
+    if (!importAnimation(file, skeleton, clip, keepRootMotion))
+        return false;
+    clips.push_back(std::move(clip));
+    return true;
+}
+
 AssetManager& AssetManager::getSingleton()
 {
     static AssetManager instance;

@@ -424,6 +424,7 @@ struct GPUStats
     u32 pipelineSwitches = 0;
     u32 targetSwitches = 0;
     u32 textureBinds = 0; // actual glBindTextureUnit calls, redundant ones already skipped
+    u32 bufferBinds = 0;  // actual glBindBufferRange calls, same rule
     u32 triangles = 0;
     f32 gpuMilliseconds = 0.0f;
 };

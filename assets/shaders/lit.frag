@@ -484,7 +484,13 @@ float QuickHash(vec2 pos)
 
 mat2 DiskRotation()
 {
-    float r = QuickHash(gl_FragCoord.xy) * 6.28318530718;
+    // The frame index advances the angle by the golden ratio so a pixel walks
+    // the whole circle instead of repeating, giving the temporal resolve a
+    // different set of taps to average every frame. ShadowPass leaves the
+    // count at zero when there is no temporal pass, which reduces this to the
+    // purely spatial rotation.
+    float r = fract(QuickHash(gl_FragCoord.xy) + uTaaFrameCount * 0.61803398875)
+              * 6.28318530718;
     float sr = sin(r);
     float cr = cos(r);
     return mat2(vec2(cr, -sr), vec2(sr, cr));
@@ -740,8 +746,11 @@ float DistributionGGX(float NdotH, float roughness)
 
 float GeometrySmith(float NdotV, float NdotL, float roughness)
 {
-    float r = roughness + 1.0;
-    float k = (r * r) / 8.0;
+    // k = a/2 is the direct-light remapping. The (r+1)^2/8 form belongs to
+    // the image-based half of the split sum, and used here it darkens rough
+    // dielectrics by shadowing them twice.
+    float a = roughness * roughness;
+    float k = a * 0.5;
     float ggxV = NdotV / (NdotV * (1.0 - k) + k);
     float ggxL = NdotL / (NdotL * (1.0 - k) + k);
     return ggxV * ggxL;
@@ -1062,7 +1071,14 @@ void main()
     FragVelocity = vMotionNDC;
     FragReactive = 0.0;
 #endif
+    // A two-sided material draws both faces, and the back one carries the
+    // same normal as the front - pointing away from the viewer, so every
+    // light lands behind it and the surface reads black. Flipping it to face
+    // the camera is what makes a single-plane leaf, a sheet of grass or a
+    // floor whose winding came in reversed light from either side.
     vec3 N = normalize(vNormal);
+    if (!gl_FrontFacing)
+        N = -N;
     vec3 V = normalize(uViewPos - vWorldPos);
 
     // Fast shading: out before every texture fetch, shadow lookup and light

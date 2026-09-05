@@ -8,6 +8,8 @@
 namespace Radion
 {
 
+class RenderList;
+
 class DepthPass final : public RenderTechnique
 {
 public:
@@ -78,10 +80,12 @@ private:
         std::vector<IndirectCommand> commands;
     };
 
-    // Rebuilds mInstances/mPalettes from the list's opaque packets. Shared by
-    // execute() and executePoint(): both draw the same geometry, only the
-    // pipeline and the extra per-pass uniforms differ.
-    bool collectInstances(const FrameContext& frame, RenderCategory category);
+    // Uploads mInstances/mPalettes for the list's Opaque then AlphaTest
+    // packets, once per list build (RenderList::buildId), and binds them.
+    // Shared by execute() and executePoint(): both draw the same geometry,
+    // only the pipeline and the extra per-pass uniforms differ.
+    bool collectInstances(const FrameContext& frame);
+    void appendInstances(const RenderList& list, RenderCategory category);
     void drawCategory(const FrameContext& frame, RenderCategory category, f32 biasSlope,
                       f32 biasConstant, bool cullFront, bool pancake = false,
                       bool forceTwoSided = false);
@@ -108,6 +112,10 @@ private:
     u32 mInstanceCapacity = 0;
     u32 mPaletteCapacity = 0;
     u32 mIndirectCapacity = 0;
+    // The list build mInstances currently holds, and where its AlphaTest
+    // instances start (Opaque ones start at 0).
+    u64 mUploadedBuild = 0;
+    u32 mAlphaTestBase = 0;
     std::vector<GPUInstance> mInstances;
     std::vector<glm::mat4> mPalettes;
     std::vector<PipelineEntry> mPipelines;

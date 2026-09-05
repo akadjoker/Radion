@@ -68,6 +68,9 @@ private:
     // than reaching into WaterPass's private ones.
     BufferHandle mMirrorCameraBuffer;
     TextureHandle mMirrorFallback; // alpha 0: no capture yet, mix() picks none of it
+    // Trilinear/clamp, resolved once: bindFrameState() runs two or three
+    // times a frame and AssetManager::getSampler is a linear scan.
+    SamplerHandle mMirrorSampler;
     u32 mInstanceCapacity = 0;
     u32 mPaletteCapacity = 0;
     struct GPUInstance

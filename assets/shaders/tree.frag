@@ -65,7 +65,11 @@ void main()
     // left unwritten on those paths keeps whatever the clear put there.
     FragVelocity = vMotionNDC;
     FragReactive = 0.0;
+    // Leaf cards are seen from both sides; the back face carries the front's
+    // normal and would shade black without this.
     vec3 N = normalize(vNormal);
+    if (!gl_FrontFacing)
+        N = -N;
     vec3 L = normalize(-uSun.xyz);
     vec3 V = normalize(uCameraPos.xyz - vWorldPos);
 

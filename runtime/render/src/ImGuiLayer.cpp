@@ -114,8 +114,8 @@ void ImGuiLayer::drawProfilerContents(const GPUStats& gpu, const RenderListStats
     ImGui::Text("CPU %.2f ms   GPU %.2f ms", profiler.frameMilliseconds(), mHeaderGpuMilliseconds);
     ImGui::Text("Draws %u   Triangles %u   Dispatches %u", gpu.drawCalls, gpu.triangles,
                 gpu.dispatches);
-    ImGui::Text("Pipelines %u   Targets %u   Textures %u", gpu.pipelineSwitches, gpu.targetSwitches,
-                gpu.textureBinds);
+    ImGui::Text("Pipelines %u   Targets %u   Textures %u   Buffers %u", gpu.pipelineSwitches,
+                gpu.targetSwitches, gpu.textureBinds, gpu.bufferBinds);
     ImGui::Text("Submitted %u   Culled %u/%u   Packets %u", renderList.submitted,
                 renderList.culledMeshes, renderList.culledSubmeshes, renderList.packets);
     ImGui::Text("Lights %u   Dropped %u", renderList.lights, renderList.droppedLights);

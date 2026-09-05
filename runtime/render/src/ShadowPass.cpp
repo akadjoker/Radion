@@ -240,12 +240,9 @@ void ShadowPass::execute(ShadowCasterSource& casters, FrameContext& frame, Depth
         const DirectionalShadowRegion region =
             directionalShadowRegion(mResolution, cascades.count, cascade);
         const f32 minCasterExtent = 2.0f * cascades.texelSize[cascade];
-        {
-        RADION_PROFILE_SCOPE("Shadow caster list");
         casters.buildShadowList(mShadowList, cascades.cullViewProjection[cascade],
                                 MaterialCastShadow, nullptr, MeshHandle(), 0, false,
                                 &cascades.casterPlanes[cascade], minCasterExtent);
-        }
         shadowFrame.list = &mShadowList;
         shadowFrame.viewProjection = cascades.viewProjection[cascade];
         shadowFrame.target = mTarget;

@@ -68,6 +68,10 @@ bool LensFlarePass::ensurePipeline()
         mElementTextures[i] = assets.loadTexture(kElementFiles[i], ColorSpace::sRGB, false);
         if (!mElementTextures[i].valid())
             Log::warning("LensFlarePass: missing %s", kElementFiles[i]);
+        TextureDesc info;
+        const bool known = mElementTextures[i].valid() && gpu.textureInfo(mElementTextures[i], info);
+        mElementSizes[i] = glm::vec2(known && info.width > 0 ? static_cast<f32>(info.width) : 64.0f,
+                                     known && info.height > 0 ? static_cast<f32>(info.height) : 64.0f);
     }
 
     const std::string& vertex = assets.loadShader("shaders/lensflare.vert");
@@ -171,11 +175,8 @@ void LensFlarePass::execute(const FrameContext& frame, PostProcessStack& post)
         if (!mElementTextures[i].valid())
             continue;
 
-        TextureDesc info;
-        const f32 width = gpu.textureInfo(mElementTextures[i], info) ? static_cast<f32>(info.width) : 64.0f;
-        const f32 height = info.height > 0 ? static_cast<f32>(info.height) : 64.0f;
-
-        block.offsetAndSize = glm::vec4(kElementOffsets[i], width, height, 0.0f);
+        block.offsetAndSize =
+            glm::vec4(kElementOffsets[i], mElementSizes[i].x, mElementSizes[i].y, 0.0f);
         gpu.updateBuffer(mBlock, 0, sizeof(block), &block);
         gpu.bindTexture(1, mElementTextures[i], mFlareSampler);
         gpu.draw(command);

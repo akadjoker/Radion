@@ -86,7 +86,7 @@ public:
     // not fit past RenderList::MaxLights is dropped rather than pushed past
     // it. Call between prepare() and cull(), or before prepare() and it will
     // be overwritten: prepare() clears the entity list from scratch.
-    void submitDecals(const DecalSystem& decals);
+    void submitDecals(DecalSystem& decals);
 
     // Dispatches the tiled cull against the depth the prepass just wrote.
     // Separate from prepare(): that texture is not ready until after
@@ -160,10 +160,22 @@ private:
     bool ensureCullPipeline();
     void buildEntities(ShadowCasterSource& casters, FrameContext& frame, DepthPass& depthPass,
                        bool renderShadows);
+    // Upload mEntities/mMatrices from `start` on, but only when that range
+    // differs from what the GPU already holds. A static light rig with a
+    // still camera produces the same bytes every frame; the entity and
+    // matrix buffers are Stream residency, so an unchanged frame skips an
+    // orphan-and-refill of both. An upload truncates the mirror to what went
+    // up (an upload from 0 orphans, discarding the GPU's tail too), so decals
+    // appended after a changed light rig are compared against nothing and go
+    // up again; a skipped upload keeps the tail, since the GPU kept it too.
+    void syncEntities(usize start);
+    void syncMatrices(usize start);
 
     ShadowAtlasLayout mAtlas;
     std::vector<RenderLight> mEntities;
     std::vector<glm::mat4> mMatrices;
+    std::vector<RenderLight> mUploadedEntities;
+    std::vector<glm::mat4> mUploadedMatrices;
     u32 mLightsWithoutTile = 0;
     u32 mDroppedDecals = 0;
     bool mExtraSunWarned = false;

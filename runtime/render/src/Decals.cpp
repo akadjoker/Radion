@@ -120,7 +120,20 @@ void DecalSystem::shutdown()
     gpu.destroy(mNormal);
     gpu.destroy(mSurface);
     mDecals.clear();
+    mProjections.clear();
     mLayerCount = 0;
+}
+
+const glm::mat4& DecalSystem::projection(u32 index)
+{
+    if (mProjectionsDirty || mProjections.size() != mDecals.size())
+    {
+        mProjections.resize(mDecals.size());
+        for (usize i = 0; i < mDecals.size(); ++i)
+            mProjections[i] = makeProjection(mDecals[i]);
+        mProjectionsDirty = false;
+    }
+    return mProjections[index];
 }
 
 s32 DecalSystem::reserveLayer()
@@ -422,8 +435,14 @@ s32 DecalSystem::addDecal(const Decal& decal)
     // next to the GPU upload right after this.
     constexpr usize kMaxDecals = 200;
     if (mDecals.size() >= kMaxDecals)
+    {
         mDecals.erase(mDecals.begin());
+        if (!mProjections.empty())
+            mProjections.erase(mProjections.begin());
+    }
     mDecals.push_back(decal);
+    if (mProjections.size() == mDecals.size() - 1)
+        mProjections.push_back(makeProjection(decal));
     return static_cast<s32>(mDecals.size()) - 1;
 }
 

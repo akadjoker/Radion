@@ -63,7 +63,8 @@ public:
 private:
     bool ensurePipelines();
     bool resize(u32 halfWidth, u32 halfHeight);
-    void runSun(const FrameContext& frame, PostProcessStack& post);
+    // True when the sun's compute stored every pixel of mAccumA this frame.
+    bool runSun(const FrameContext& frame, PostProcessStack& post);
     void runSpot(const FrameContext& frame, PostProcessStack& post, Lighting& lighting);
     void runPoints(const FrameContext& frame, PostProcessStack& post, Lighting& lighting);
     void runRects(const FrameContext& frame, PostProcessStack& post, Lighting& lighting);

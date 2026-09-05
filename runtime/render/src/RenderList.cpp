@@ -49,6 +49,8 @@ u64 transparentKey(const RenderPacket& packet)
 
 } // namespace
 
+u64 RenderList::sNextBuildId = 0;
+
 const std::vector<glm::mat4>& RenderList::identityPalette()
 {
     static const std::vector<glm::mat4> identity(256, glm::mat4(1.0f));
@@ -71,6 +73,7 @@ void RenderList::clear()
     mLights.clear();
     mSunIndex = -1;
     mStats = RenderListStats();
+    mBuildId = ++sNextBuildId;
     // A reused list (a shadow view rebuilt every cascade or every atlas tile)
     // must not carry the previous pass's sphere into one that never set its
     // own - that would silently reject casters a directional cascade should
@@ -228,9 +231,10 @@ bool RenderList::emitSubmesh(MeshHandle handle, const Mesh& mesh, u32 submeshInd
     return true;
 }
 
-void RenderList::sort()
+void RenderList::sort(bool depthOnly)
 {
-    for (usize i = 0; i < CategoryCount; ++i)
+    const usize count = depthOnly ? static_cast<usize>(RenderCategory::Transparent) : CategoryCount;
+    for (usize i = 0; i < count; ++i)
     {
         std::vector<RenderPacket>& packets = mPackets[i];
         if (packets.size() < 2)

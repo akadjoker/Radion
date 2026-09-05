@@ -46,7 +46,8 @@ private:
     bool mPipelineFailed = false;
 
     TextureHandle mElementTextures[kElementCount];
- 
+    glm::vec2 mElementSizes[kElementCount] = {}; // read once at load; 64x64 for a missing file
+
     TargetHandle mColorOnlyTarget;
     TextureHandle mAliasedColor;
 };

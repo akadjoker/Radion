@@ -31,7 +31,11 @@ void main()
         if (a >= uAlphaCut || a < 0.03) discard;
     }
 
+    // Blades are single quads seen from both sides; the back face carries the
+    // front's normal and would shade black without this.
     vec3 N = normalize(vNormal);
+    if (!gl_FrontFacing)
+        N = -N;
     vec3 L = normalize(-uLightDir);
     vec3 V = normalize(uViewPos - vWorldPos);
 

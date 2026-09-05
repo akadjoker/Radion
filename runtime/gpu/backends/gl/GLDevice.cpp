@@ -1908,8 +1908,15 @@ void GLDevice::bindUniform(u32 slot, BufferHandle handle, u64 offset, u64 size)
 
     const GLsizeiptr range =
         size ? static_cast<GLsizeiptr>(size) : static_cast<GLsizeiptr>(buffer->size - offset);
+    BoundRange& bound = mBoundUniforms[slot];
+    if (bound.id == buffer->id && bound.offset == static_cast<GLintptr>(offset) &&
+        bound.size == range)
+        return;
     glBindBufferRange(GL_UNIFORM_BUFFER, slot, buffer->id, static_cast<GLintptr>(offset), range);
-    mBoundUniforms[slot] = buffer->id;
+    bound.id = buffer->id;
+    bound.offset = static_cast<GLintptr>(offset);
+    bound.size = range;
+    ++mStats.bufferBinds;
 }
 
 void GLDevice::bindStorage(u32 slot, BufferHandle handle, u64 offset, u64 size)
@@ -1935,9 +1942,16 @@ void GLDevice::bindStorage(u32 slot, BufferHandle handle, u64 offset, u64 size)
 
     const GLsizeiptr range =
         size ? static_cast<GLsizeiptr>(size) : static_cast<GLsizeiptr>(buffer->size - offset);
+    BoundRange& bound = mBoundStorages[slot];
+    if (bound.id == buffer->id && bound.offset == static_cast<GLintptr>(offset) &&
+        bound.size == range)
+        return;
     glBindBufferRange(GL_SHADER_STORAGE_BUFFER, slot, buffer->id, static_cast<GLintptr>(offset),
                       range);
-    mBoundStorages[slot] = buffer->id;
+    bound.id = buffer->id;
+    bound.offset = static_cast<GLintptr>(offset);
+    bound.size = range;
+    ++mStats.bufferBinds;
 }
 
 void GLDevice::forgetTexture(GLuint id)
@@ -1953,10 +1967,10 @@ void GLDevice::forgetBuffer(GLuint id)
 {
     for (u32 i = 0; i < MaxBufferSlots; ++i)
     {
-        if (mBoundUniforms[i] == id)
-            mBoundUniforms[i] = 0;
-        if (mBoundStorages[i] == id)
-            mBoundStorages[i] = 0;
+        if (mBoundUniforms[i].id == id)
+            mBoundUniforms[i] = BoundRange();
+        if (mBoundStorages[i].id == id)
+            mBoundStorages[i] = BoundRange();
     }
 }
 
@@ -2295,8 +2309,11 @@ void GLDevice::invalidateState()
     mBoundFbo = 0;
     std::memset(mBoundTextures, 0, sizeof(mBoundTextures));
     std::memset(mBoundSamplers, 0, sizeof(mBoundSamplers));
-    std::memset(mBoundUniforms, 0, sizeof(mBoundUniforms));
-    std::memset(mBoundStorages, 0, sizeof(mBoundStorages));
+    for (u32 i = 0; i < MaxBufferSlots; ++i)
+    {
+        mBoundUniforms[i] = BoundRange();
+        mBoundStorages[i] = BoundRange();
+    }
 
     mCurrentPipeline = PipelineHandle();
     mStateKnown = false;

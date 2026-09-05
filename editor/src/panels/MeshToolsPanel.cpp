@@ -241,19 +241,35 @@ void MeshToolsPanel::onImGui()
     }
 
     ImGui::Separator();
-    ImGui::TextUnformatted("Winding");
+    ImGui::TextUnformatted("Orientation");
     static int windingTarget = 0; // 0 whole mesh, 1+ = submesh index + 1
-    ImGui::SetNextItemWidth(160.0f);
-    if (ImGui::BeginCombo("Target", windingTarget == 0
-                                        ? "Whole Mesh"
-                                        : ("Submesh #" + std::to_string(windingTarget - 1)).c_str()))
+    ImGui::SetNextItemWidth(200.0f);
+    std::string windingPreview = "Whole Mesh";
+    if (windingTarget > 0)
+    {
+        const usize selected = static_cast<usize>(windingTarget - 1);
+        windingPreview = "Submesh #" + std::to_string(selected);
+        if (mesh && selected < mesh->submeshes.size())
+        {
+            const u32 slot = mesh->submeshes[selected].materialSlot;
+            if (slot < mesh->materials.size() && !mesh->materials[slot].name.empty())
+                windingPreview += " - " + mesh->materials[slot].name;
+        }
+    }
+    if (ImGui::BeginCombo("Target", windingPreview.c_str()))
     {
         if (ImGui::Selectable("Whole Mesh", windingTarget == 0))
             windingTarget = 0;
         if (mesh)
             for (usize i = 0; i < mesh->submeshes.size(); ++i)
             {
-                const std::string label = "Submesh #" + std::to_string(i);
+                // Named by its material where there is one: picking "Ground"
+                // out of an imported scene is the actual task, and a list of
+                // bare indices makes it guesswork.
+                const u32 slot = mesh->submeshes[i].materialSlot;
+                std::string label = "Submesh #" + std::to_string(i);
+                if (slot < mesh->materials.size() && !mesh->materials[slot].name.empty())
+                    label += " - " + mesh->materials[slot].name;
                 if (ImGui::Selectable(label.c_str(), windingTarget == static_cast<int>(i) + 1))
                     windingTarget = static_cast<int>(i) + 1;
             }
@@ -272,6 +288,47 @@ void MeshToolsPanel::onImGui()
             assets.flipWinding(*data, static_cast<u32>(windingTarget - 1));
         app().applyMeshEdit(renderer->mesh());
     }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Which side of a face is culled. Use when a surface disappears from "
+                          "the side you are looking at but is there from the other one.");
+    ImGui::SameLine();
+    if (ImGui::Button("Flip Normals"))
+    {
+        // Separate from the winding above: which side is culled and which way
+        // the surface faces the light are two different things. An export
+        // whose normals point the wrong way is lit from behind and reads
+        // black while still drawing perfectly - flipping its triangles does
+        // nothing for that, only this does.
+        if (windingTarget == 0)
+            assets.flipNormals(*data);
+        else
+            assets.flipNormals(*data, static_cast<u32>(windingTarget - 1));
+        app().applyMeshEdit(renderer->mesh());
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Which way the surface faces the light. Use when a surface draws but "
+                          "is black or lit from the wrong side - a floor whose normals point "
+                          "down, say. Does not change what is culled.");
+    ImGui::SameLine();
+    if (ImGui::Button("Flip Both"))
+    {
+        // The common case for a whole piece that came in mirrored: culled
+        // from the wrong side AND lit from behind.
+        if (windingTarget == 0)
+        {
+            assets.flipWinding(*data);
+            assets.flipNormals(*data);
+        }
+        else
+        {
+            const u32 target = static_cast<u32>(windingTarget - 1);
+            assets.flipWinding(*data, target);
+            assets.flipNormals(*data, target);
+        }
+        app().applyMeshEdit(renderer->mesh());
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Both at once - what a piece that came in mirrored usually needs.");
 
     ImGui::Separator();
     ImGui::TextUnformatted("Submesh structure");

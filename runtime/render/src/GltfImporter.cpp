@@ -137,6 +137,37 @@ glm::mat4 nodeGlobalMatrix(const cgltf_node& node)
     return result;
 }
 
+// The joints of a skin usually hang off a node that is itself transformed -
+// exporters wrap the whole rig in a conversion node (a Z-up source becomes a
+// -90 degrees X rotation plus a unit scale here). Static geometry picks that
+// up through nodeGlobalMatrix(); the joint hierarchy has to be given it
+// explicitly or the skinned half of a file ends up rotated and scaled
+// differently from the static half. This returns the accumulated transform
+// ABOVE the topmost joint - the part the bone chain itself never contains.
+glm::mat4 skinRootTransform(const cgltf_skin& skin)
+{
+    // The joint with no parent inside the skin is the chain's top; skin.skeleton
+    // names it when the exporter bothered to, but it is optional.
+    const cgltf_node* top = skin.skeleton;
+    if (!top)
+    {
+        for (cgltf_size i = 0; i < skin.joints_count && !top; ++i)
+        {
+            const cgltf_node* joint = skin.joints[i];
+            if (!joint)
+                continue;
+            bool parentIsJoint = false;
+            for (cgltf_size k = 0; k < skin.joints_count && !parentIsJoint; ++k)
+                parentIsJoint = joint->parent == skin.joints[k];
+            if (!parentIsJoint)
+                top = joint;
+        }
+    }
+    if (!top || !top->parent)
+        return glm::mat4(1.0f);
+    return nodeGlobalMatrix(*top->parent);
+}
+
 std::string directoryOf(const std::string& filename)
 {
     const usize slash = filename.find_last_of("/\\");
@@ -178,13 +209,12 @@ u32 hashName(const std::string& name)
 // single-file .glb like FlightHelmet.glb usually ships every texture) - only
 // the first ever had a path this importer's file arrays could point at, so
 // an embedded one silently imported as no texture at all (a plain white
-// material). This decodes it once (Pixmap already reads PNG/JPEG straight
-// from memory) and writes it out as a real file next to the source glTF, so
-// the rest of the pipeline - a plain relative path, same as an external
-// texture - never has to know the difference. `realDirectory` is the
-// source glTF's own directory already resolved to a writable disk path
-// (FileSystem::writeBinary()/Pixmap::save() need one, unlike reading, which
-// resolves search paths on its own).
+// material). This copies its bytes out once as a real file next to the
+// source glTF, so the rest of the pipeline - a plain relative path, same as
+// an external texture - never has to know the difference. `realDirectory`
+// is the source glTF's own directory already resolved to a writable disk
+// path (FileSystem::writeBinary() needs one, unlike reading, which resolves
+// search paths on its own).
 // A glTF may name an image the export never shipped: MSFT_texture_dds lists
 // the .png as the base source and the .dds that actually exists only inside
 // the extension, and cgltf has no field for that extension. Rather than parse
@@ -223,21 +253,48 @@ std::string resolveImageFile(const cgltf_texture* texture, const std::string& re
         !image.buffer_view->buffer || !image.buffer_view->buffer->data)
         return std::string();
 
-    const bool isPng = image.mime_type && std::strstr(image.mime_type, "png") != nullptr;
-    const std::string relativeName = textureFolder + "/embedded_" +
-                                     std::to_string(image.buffer_view->offset) +
-                                     (isPng ? ".png" : ".jpg");
+    // The bytes go out untouched. Decoding and re-encoding an 8192x8192 JPEG
+    // (gothic_cloister_corner.glb carries one of 32 MB) costs seconds, and
+    // Pixmap::save() cannot write JPEG at all, so that path left every
+    // JPEG-textured .glb without textures. The extension follows the mimeType,
+    // or the file signature when the mimeType is missing.
+    const u8* bytes = static_cast<const u8*>(image.buffer_view->buffer->data) + image.buffer_view->offset;
+    const usize size = image.buffer_view->size;
+    const char* mime = image.mime_type ? image.mime_type : "";
+    const char* extension = nullptr;
+    if (std::strstr(mime, "png"))
+        extension = ".png";
+    else if (std::strstr(mime, "jpeg") || std::strstr(mime, "jpg"))
+        extension = ".jpg";
+    else if (std::strstr(mime, "webp"))
+        extension = ".webp";
+    else if (std::strstr(mime, "ktx2"))
+        extension = ".ktx2";
+    else if (size >= 8 && bytes[0] == 0x89 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G')
+        extension = ".png";
+    else if (size >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF)
+        extension = ".jpg";
+    else if (size >= 4 && bytes[0] == 'D' && bytes[1] == 'D' && bytes[2] == 'S' && bytes[3] == ' ')
+        extension = ".dds";
+    if (!extension)
+    {
+        Log::warning("GltfImporter: embedded image at byte %zu has an unknown format (mimeType '%s')",
+                     static_cast<usize>(image.buffer_view->offset), mime);
+        return std::string();
+    }
+    const std::string relativeName =
+        textureFolder + "/embedded_" + std::to_string(image.buffer_view->offset) + extension;
     const std::string realPath = realDirectory + relativeName;
     FileSystem& files = FileSystem::getSingleton();
     if (!files.exists(realPath))
     {
         files.createDirectory(realDirectory + textureFolder);
-        const u8* bytes =
-            static_cast<const u8*>(image.buffer_view->buffer->data) + image.buffer_view->offset;
-        Pixmap pixmap;
-        if (!pixmap.load_from_memory(bytes, static_cast<u32>(image.buffer_view->size)) ||
-            !pixmap.save(realPath.c_str()))
+        const ByteArray view(const_cast<u8*>(bytes), size, false);
+        if (!files.writeBinary(realPath, view))
+        {
+            Log::warning("GltfImporter: could not write embedded image '%s'", realPath.c_str());
             return std::string();
+        }
     }
     return relativeName;
 }
@@ -263,6 +320,12 @@ u32 materialSlotFor(const cgltf_primitive& prim, const std::string& directory,
     Material out;
     out.name = material->name ? material->name : "";
     out.nameHash = hashName(out.name);
+    // glTF materials are PBR by definition, so they are lit by definition
+    // too. Material's own default leaves this off, and the sidecar written on
+    // import records the flags exactly as they stand here - a material that
+    // reaches the writer unlit is saved unlit, and every later load of that
+    // sidecar renders the mesh through the unlit path, flat white.
+    out.flags |= MaterialLit;
 
     if (material->has_pbr_metallic_roughness)
     {
@@ -541,6 +604,24 @@ bool GltfImporter::import(const std::string& filename, ByteArray& data, FileSyst
         }
     }
 
+    // A file that skins anything can still hold static meshes, and those are
+    // usually parented to a joint (a wing, a weapon). loadGltfSkeleton() binds
+    // the first skin it finds, so its joint order is the one the skin indices
+    // written below have to agree with.
+    const cgltf_skin* boundSkin = nullptr;
+    for (cgltf_size ni = 0; ni < gltf->nodes_count && !boundSkin; ++ni)
+    {
+        if (gltf->nodes[ni].mesh && gltf->nodes[ni].skin &&
+            gltf->nodes[ni].skin->joints_count > 0)
+            boundSkin = gltf->nodes[ni].skin;
+    }
+    std::unordered_map<const cgltf_node*, u8> boneOfNode;
+    if (boundSkin)
+    {
+        for (cgltf_size i = 0; i < boundSkin->joints_count && i < 256; ++i)
+            boneOfNode[boundSkin->joints[i]] = static_cast<u8>(i);
+    }
+
     const std::string directory = directoryOf(filename);
     // Only needed for an embedded image's own extraction (resolveImageFile())
     // - an external one is still read the normal search-path-aware way via
@@ -565,9 +646,53 @@ bool GltfImporter::import(const std::string& filename, ByteArray& data, FileSyst
             continue;
 
         const bool skinned = node.skin != nullptr && node.skin->joints_count > 0;
+
+        // A static mesh in a skinned file is rigid, but it is not static in
+        // the world: it hangs off a joint (a wing on its wing bone) and has to
+        // follow it. glTF says so through parenting alone, with no JOINTS_0 to
+        // read - so the joint is found by walking up the node's parents, the
+        // vertices are moved into that bone's space, and the whole primitive
+        // is bound to it with weight 1. Leaving it unbound would peg it to
+        // bone 0 with no weight at all, which is what puts a piece of the
+        // model somewhere it never belonged.
+        s32 rigidBone = -1;
+        glm::mat4 rigidXform(1.0f);
+        if (hasSkin && !skinned && boundSkin)
+        {
+            for (const cgltf_node* up = &node; up; up = up->parent)
+            {
+                auto it = boneOfNode.find(up);
+                if (it == boneOfNode.end())
+                    continue;
+                rigidBone = static_cast<s32>(it->second);
+                // The shader multiplies a vertex by the bone's palette,
+                // globalPose * inverseBind, which at rest is not the identity
+                // - so baking the node's own global matrix and stopping there
+                // would apply the file's unit scale twice over. What the
+                // vertex needs is whatever the palette has to undo to leave it
+                // where glTF draws it, and that is the palette's inverse. The
+                // bind-pose palette is used because a piece parented to a
+                // joint moves with the joint from that pose onwards.
+                glm::mat4 inverseBind(1.0f);
+                if (boundSkin->inverse_bind_matrices &&
+                    it->second < boundSkin->inverse_bind_matrices->count)
+                {
+                    f32 ibm[16];
+                    cgltf_accessor_read_float(boundSkin->inverse_bind_matrices, it->second, ibm,
+                                              16);
+                    inverseBind = glm::make_mat4(ibm);
+                }
+                rigidXform = glm::inverse(nodeGlobalMatrix(*up) * inverseBind);
+                break;
+            }
+        }
+
         // A skinned mesh is stored in its own node-local space and driven by
         // the skeleton; node transforms are only baked into static geometry.
-        const glm::mat4 nodeXform = skinned ? glm::mat4(1.0f) : nodeGlobalMatrix(node);
+        // Static geometry that a joint carries goes one step further, into
+        // that bone's bind space (see rigidXform above).
+        const glm::mat4 nodeXform =
+            skinned ? glm::mat4(1.0f) : rigidXform * nodeGlobalMatrix(node);
         const glm::mat3 normalMatrix =
             skinned ? glm::mat3(1.0f)
                     : glm::mat3(glm::transpose(glm::inverse(glm::mat3(nodeXform))));
@@ -653,7 +778,12 @@ bool GltfImporter::import(const std::string& filename, ByteArray& data, FileSyst
                 if (hasSkin)
                 {
                     MeshSkinVertex skinVertex;
-                    if (jnt && wgt)
+                    if (rigidBone >= 0)
+                    {
+                        skinVertex.joints[0] = static_cast<u8>(rigidBone);
+                        skinVertex.weights = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
+                    }
+                    else if (jnt && wgt)
                     {
                         cgltf_uint ji[4] = {0, 0, 0, 0};
                         f32 wv[4] = {0.0f, 0.0f, 0.0f, 0.0f};
@@ -758,6 +888,10 @@ bool loadGltfSkeleton(const std::string& filename, FileSystem& files, Skeleton& 
     for (cgltf_size i = 0; i < skin->joints_count; ++i)
         boneOf[skin->joints[i]] = static_cast<int>(i);
 
+    // Handed to the root bone below, so the pose the skeleton evaluates lands
+    // in the same space the file's static geometry was baked into.
+    const glm::mat4 rootTransform = skinRootTransform(*skin);
+
     skeleton = Skeleton();
     for (cgltf_size i = 0; i < skin->joints_count; ++i)
     {
@@ -781,7 +915,12 @@ bool loadGltfSkeleton(const std::string& filename, FileSystem& files, Skeleton& 
             inverseBind = glm::make_mat4(ibm);
         }
 
-        const glm::mat4 bindLocal = nodeLocalMatrix(*joint);
+        // A root bone carries the transform of everything above it; the rest
+        // are plain node-local, their parent already holding it. An animation
+        // channel only ever writes a bone that has one, and no exporter
+        // animates the wrapper node, so this survives sampling.
+        const glm::mat4 bindLocal =
+            parent < 0 ? rootTransform * nodeLocalMatrix(*joint) : nodeLocalMatrix(*joint);
 
         if (!skeleton.addBone(name ? name : fallback.c_str(), parent, bindLocal, inverseBind))
         {
@@ -793,9 +932,10 @@ bool loadGltfSkeleton(const std::string& filename, FileSystem& files, Skeleton& 
     return skeleton.finalize();
 }
 
-bool loadGltfAnimation(const std::string& filename, FileSystem& files, const Skeleton& skeleton,
-                       AnimationClip& clip)
+bool loadGltfAnimations(const std::string& filename, FileSystem& files, const Skeleton& skeleton,
+                        std::vector<AnimationClip>& clips)
 {
+    clips.clear();
     if (skeleton.empty())
         return false;
 
@@ -836,26 +976,45 @@ bool loadGltfAnimation(const std::string& filename, FileSystem& files, const Ske
     std::vector<LocalPose> bindPose(skeleton.boneCount());
     skeleton.bindPose(bindPose);
 
-    clip = AnimationClip();
+    clips.reserve(gltf->animations_count);
     for (cgltf_size ai = 0; ai < gltf->animations_count; ++ai)
     {
         const cgltf_animation& animation = gltf->animations[ai];
         AnimationClip candidate;
-        candidate.setName((animation.name && animation.name[0]) ? animation.name : stem(filename));
+        // A file with several animations needs each clip to carry its own
+        // name - Animator::play() looks a clip up by it, so falling back to
+        // the file's stem for more than one would make them indistinguishable.
+        std::string name = (animation.name && animation.name[0]) ? animation.name : std::string();
+        if (name.empty())
+            name = gltf->animations_count > 1 ? stem(filename) + "_" + std::to_string(ai)
+                                              : stem(filename);
+        candidate.setName(name);
         buildClipTracks(animation, boneOf, bindPose, candidate);
         if (candidate.tracks().empty())
             continue;
-        clip = std::move(candidate);
-        Log::info("GltfImporter: anim '%s' dur=%.3f tracks=%zu", clip.name().c_str(),
-                  clip.duration(), clip.tracks().size());
-        cgltf_free(gltf);
-        return true;
+        Log::info("GltfImporter: anim '%s' dur=%.3f tracks=%zu", candidate.name().c_str(),
+                  candidate.duration(), candidate.tracks().size());
+        clips.push_back(std::move(candidate));
     }
-
-    Log::error("GltfImporter: '%s' - no channel targeted a bone in the loaded skeleton",
-               filename.c_str());
     cgltf_free(gltf);
-    return false;
+
+    if (clips.empty())
+    {
+        Log::error("GltfImporter: '%s' - no channel targeted a bone in the loaded skeleton",
+                   filename.c_str());
+        return false;
+    }
+    return true;
+}
+
+bool loadGltfAnimation(const std::string& filename, FileSystem& files, const Skeleton& skeleton,
+                       AnimationClip& clip)
+{
+    std::vector<AnimationClip> clips;
+    if (!loadGltfAnimations(filename, files, skeleton, clips))
+        return false;
+    clip = std::move(clips.front());
+    return true;
 }
 
 } // namespace Radion

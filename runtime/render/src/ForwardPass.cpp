@@ -212,13 +212,16 @@ void ForwardPass::bindFrameState(const FrameContext& frame)
     // this with textureLod for Roughness-driven blur (mReflection.create()'s
     // mips=true), and a sampler that ignores mip level would make Roughness
     // do nothing.
-    SamplerDesc mirrorSamplerDesc;
-    mirrorSamplerDesc.filter = Filter::Trilinear;
-    mirrorSamplerDesc.wrapU = Wrap::Clamp;
-    mirrorSamplerDesc.wrapV = Wrap::Clamp;
+    if (!mMirrorSampler.valid())
+    {
+        SamplerDesc mirrorSamplerDesc;
+        mirrorSamplerDesc.filter = Filter::Trilinear;
+        mirrorSamplerDesc.wrapU = Wrap::Clamp;
+        mirrorSamplerDesc.wrapV = Wrap::Clamp;
+        mMirrorSampler = Assets().getSampler(mirrorSamplerDesc);
+    }
     gpu.bindTexture(BindingMirrorReflection,
-                    mirrorReflection.valid() ? mirrorReflection : mMirrorFallback,
-                    Assets().getSampler(mirrorSamplerDesc));
+                    mirrorReflection.valid() ? mirrorReflection : mMirrorFallback, mMirrorSampler);
     if (frame.directionalShadow.valid() && frame.directionalShadowBlock.valid())
     {
         gpu.bindUniform(BindingDirectionalShadow, frame.directionalShadowBlock);
@@ -293,7 +296,6 @@ void ForwardPass::drawCategory(const FrameContext& frame, RenderCategory categor
     mGPUInstances.clear();
     mGPUInstances.reserve(packets.size());
     mPalettes.clear();
-    RADION_PROFILE_SCOPE("Forward submit");
     for (const RenderPacket& packet : packets)
     {
         const RenderInstance& instance = frame.list->instance(packet.instance);

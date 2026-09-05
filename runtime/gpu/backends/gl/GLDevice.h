@@ -205,8 +205,18 @@ private:
 
     GLuint mBoundTextures[MaxTextureSlots] = {};
     GLuint mBoundSamplers[MaxTextureSlots] = {};
-    GLuint mBoundUniforms[MaxBufferSlots] = {};
-    GLuint mBoundStorages[MaxBufferSlots] = {};
+    // What glBindBufferRange last bound at each indexed slot - buffer name
+    // and the exact range, since the same buffer over a different range is a
+    // different binding. A repeat is skipped the way bindTexture skips a
+    // repeated texture.
+    struct BoundRange
+    {
+        GLuint id = 0;
+        GLintptr offset = 0;
+        GLsizeiptr size = 0;
+    };
+    BoundRange mBoundUniforms[MaxBufferSlots] = {};
+    BoundRange mBoundStorages[MaxBufferSlots] = {};
 
     BlendState mBlend;
     DepthState mDepth;

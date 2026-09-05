@@ -37,42 +37,15 @@ Não há callback num tempo do clip. Passo, tiro e impacto têm de ser cronometr
 godot:SoftBody3D
 
 
-Desperdicio por frame (auditoria, sponza: GPU 14.74 -> 7.12 ms ja feito)
+Desperdicio por frame (auditoria, sponza: GPU 14.74 -> 7.12 ms ja feito;
+os nove itens da lista seguinte tambem ja feitos)
 
-RenderList::sort() ordena Transparent e Refraction nas listas de sombra,
-que so desenham Opaque e AlphaTest (DepthPass::executeShadow). A chave de
-profundidade usa setCamera(vp, vec3(0)) - distancia a origem do mundo, nao
-a luz, logo e ruido. Corre por cascata (4x), por tile de spot, 6x por point
-light, mais reflexao/refraccao/probe.
-
-DepthPass::collectInstances reconstroi e reenvia o buffer de instancias
-inteiro por categoria e por passagem: 8 uploads completos por frame so para
-a direccional de 4 cascatas, 12 por point light com sombra. Os modelos ja
-estao na RenderList e nao mudam entre cascatas.
-
-Lighting::prepare envia mEntityBuffer e mMatrixBuffer (96 KB de matrizes)
-todos os frames sem dirty flag, mesmo com um rig de luzes estatico. O
-GrassRender ja faz isto bem, guardado por revisao.
-
-Decals nao tem dirty flag: submitDecals reconstroi um RenderLight e chama
-makeProjection por decal por frame. Conteudo autorado, nunca muda.
-
-ForwardPass::bindFrameState corre 2-3x por frame (opaque, transparent,
-mais reflexao/refraccao/probe) e reconstroi um SamplerDesc constante que
-AssetManager::getSampler procura por varrimento linear.
-
-bindUniform/bindStorage escrevem mBoundUniforms/mBoundStorages mas nunca os
-leem para saltar o glBindBufferRange redundante. O bindTexture ao lado ja
-faz essa comparacao.
-
-PostProcess::resolveToTexture limpa o alvo e a seguir desenha um triangulo
-fullscreen sem blend nem depth, que escreve todos os pixels do viewport.
-
-VolumetricPass limpa mAccumA mesmo quando runSun escreve a imagem inteira
-por compute a seguir. So faz falta no caminho sem sol.
-
-LensFlarePass chama textureInfo dentro do loop dos 7 elementos para ler
-tamanhos que sao constantes desde o load.
+Do que ficou: a chave de profundidade das listas de sombra continua a ser a
+distancia a origem (setCamera(vp, vec3(0))) - so serve de desempate nos 16
+bits baixos, nao afecta o agrupamento. E o upload de instancias do DepthPass
+e agora um por construcao de lista (Opaque+AlphaTest juntos), mas a lista de
+sombra e reconstruida por cascata/face, logo continua a haver um upload por
+cascata; partilhar entre cascatas exigia uma lista unica para as quatro.
 
 
 Outros

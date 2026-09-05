@@ -69,6 +69,12 @@ void SettingsPanel::onImGui()
             ImGui::SetTooltip("Hide in the Viewport whatever the GAME camera's occlusion queries\n"
                               "hid - watch the culler work from outside. Needs occlusion queries\n"
                               "enabled on the scene and a Game view rendering.");
+        ImGui::Checkbox("Selection silhouette outline", &settings.viewportSelectionOutline);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Off: the selected mesh is framed by its bounding box.\n"
+                              "On: its silhouette is outlined instead, which redraws the\n"
+                              "whole mesh twice - on a level-sized import that costs more\n"
+                              "than the scene itself.");
         int navigationPercent = static_cast<int>(settings.previewNavigationScale * 100.0f + 0.5f);
         if (ImGui::SliderInt("Navigation resolution", &navigationPercent, 25, 100, "%d%%",
                              ImGuiSliderFlags_AlwaysClamp))

@@ -253,6 +253,12 @@ public:
     bool importSkeleton(const std::string& file, Skeleton& skeleton);
     bool importAnimation(const std::string& file, const Skeleton& skeleton, AnimationClip& clip,
                          bool keepRootMotion = true);
+    // A single source file can hold more than one clip (glTF names them
+    // individually); this returns all of them, where importAnimation() only
+    // ever hands back the first. Formats that carry one clip per file fill the
+    // vector with that one, so a caller can always use this form.
+    bool importAnimations(const std::string& file, const Skeleton& skeleton,
+                          std::vector<AnimationClip>& clips, bool keepRootMotion = true);
 
     // Concatenates static meshes/submeshes into one MeshData, preserving each
     // source submesh as an output group. Material slots are remapped/deduplicated
@@ -666,6 +672,16 @@ public:
     // face of a room inside out (to see it from outside while building it,
     // say) instead of the whole mesh.
     void flipWinding(MeshData& mesh, u32 submeshIndex) const;
+
+    // Negates the vertex normals (and the tangent handedness that goes with
+    // them). Winding decides which side is culled; the normal decides which
+    // way the surface faces the light - an export whose normals point the
+    // wrong way lights as if from behind and reads black no matter how the
+    // triangles are wound, so the two are separate operations.
+    void flipNormals(MeshData& mesh) const;
+
+    // Same, restricted to the vertices one submesh's indices reference.
+    void flipNormals(MeshData& mesh, u32 submeshIndex) const;
 
     // -- decomposition
 

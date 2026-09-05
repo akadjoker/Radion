@@ -1034,6 +1034,37 @@ void AssetManager::applyMeshFileMaterials(const std::string& file, MeshData& dat
             // for the same reason.
             for (Material& material : data.materials)
                 material.flags |= MaterialLit;
+
+        // Whether a mesh is skinned is a property of the geometry that just
+        // loaded, never of the sidecar - and a sidecar's flag list replaces
+        // the flag word rather than adding to it, dropping this one on the
+        // way through. Restated here against the vertex data itself so it
+        // holds no matter which branch above ran, or whether the sidecar
+        // named every slot.
+        if (!data.skin.empty())
+            for (Material& material : data.materials)
+                material.flags |= MaterialSkinned;
+
+        // A material that carries a texture or a PBR surface was authored to
+        // be shaded, so an unlit one here is a sidecar written before the
+        // importer set the flag rather than a deliberate choice - and left
+        // alone it renders flat white. Unlit is still reachable: it just has
+        // to be a material with nothing to shade.
+        for (usize i = 0; i < data.materials.size(); ++i)
+        {
+            Material& material = data.materials[i];
+            if (material.flags & MaterialLit)
+                continue;
+            const bool hasTexture =
+                (i < data.materialTextureFiles.size() && !data.materialTextureFiles[i].empty()) ||
+                (i < data.materialNormalFiles.size() && !data.materialNormalFiles[i].empty()) ||
+                (i < data.materialSurfaceFiles.size() && !data.materialSurfaceFiles[i].empty()) ||
+                !material.textures[SlotAlbedo].file.empty() ||
+                !material.textures[SlotNormal].file.empty() ||
+                !material.textures[SlotSurface].file.empty();
+            if (hasTexture)
+                material.flags |= MaterialLit;
+        }
     }
 }
 
@@ -2588,6 +2619,50 @@ void AssetManager::flipWinding(MeshData& mesh, u32 submeshIndex) const
         const u32 swap = mesh.indices[i + 1];
         mesh.indices[i + 1] = mesh.indices[i + 2];
         mesh.indices[i + 2] = swap;
+    }
+}
+
+void AssetManager::flipNormals(MeshData& mesh) const
+{
+    for (glm::vec3& normal : mesh.normals)
+        normal = -normal;
+    // w is the handedness the shader rebuilds the bitangent from, derived as
+    // sign(dot(cross(N, T), B)). Negating N flips that cross product, so the
+    // stored sign has to flip with it or the bitangent - and every normal map
+    // read through it - comes out mirrored.
+    for (glm::vec4& tangent : mesh.tangents)
+        tangent.w = -tangent.w;
+}
+
+void AssetManager::flipNormals(MeshData& mesh, u32 submeshIndex) const
+{
+    if (submeshIndex >= mesh.submeshes.size())
+        return;
+
+    const SubMesh& submesh = mesh.submeshes[submeshIndex];
+    const u64 end = static_cast<u64>(submesh.indexOffset) + submesh.indexCount;
+    if (end > mesh.indices.size())
+        return;
+
+    // Submeshes share one vertex buffer, and a vertex on the seam between two
+    // of them is referenced by both - negating per index would hit such a
+    // vertex twice and leave it unchanged. Marking first, negating after,
+    // touches every vertex exactly once.
+    std::vector<bool> touched(mesh.positions.size(), false);
+    for (u32 i = submesh.indexOffset; i < submesh.indexOffset + submesh.indexCount; ++i)
+    {
+        const u32 index = mesh.indices[i];
+        if (index < touched.size())
+            touched[index] = true;
+    }
+    for (usize i = 0; i < touched.size(); ++i)
+    {
+        if (!touched[i])
+            continue;
+        if (i < mesh.normals.size())
+            mesh.normals[i] = -mesh.normals[i];
+        if (i < mesh.tangents.size())
+            mesh.tangents[i].w = -mesh.tangents[i].w;
     }
 }
 

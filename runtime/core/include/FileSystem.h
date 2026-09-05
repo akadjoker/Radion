@@ -89,6 +89,12 @@ public:
     static std::string extensionOf(const std::string& path);
     static std::string withoutExtension(const std::string& path);
     static std::string join(const std::string& directory, const std::string& name);
+    // Turns a name that came out of an asset (a clip's, a material's) into one
+    // a path can carry: exporters put separators and punctuation in there,
+    // glTF in particular prefixing the armature ("Armature|Walk"). Anything
+    // outside [A-Za-z0-9._-] collapses to a single underscore, and a name left
+    // with nothing usable comes back as "unnamed".
+    static std::string sanitizeName(const std::string& name);
 
     std::string getWorkingDirectory() const;
     bool setWorkingDirectory(const std::string& path);

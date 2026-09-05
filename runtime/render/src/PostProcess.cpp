@@ -769,11 +769,10 @@ TextureHandle PostProcessStack::resolveToTexture(u32 outputIndex, bool applyPost
     bool displayEncoded = false;
     const TextureHandle source = applyPostProcess ? runLayers(displayEncoded) : mScene.color;
 
-    ClearValue clear;
-    clear.bits = ClearColor;
+    // No clear: draw() covers the whole target with a fullscreen triangle,
+    // opaque blend and no depth test, so every pixel is written anyway.
     Viewport viewport{0.0f, 0.0f, static_cast<f32>(resolved.width),
                       static_cast<f32>(resolved.height)};
-    GPU::getSingleton().setTarget(resolved.target, clear);
     // Same two modes as resolve() above, for the same reason - the only
     // difference is where the draw lands.
     if (!displayEncoded && (!ssaoDebug || !applyPostProcess))

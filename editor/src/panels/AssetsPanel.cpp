@@ -1518,8 +1518,8 @@ void AssetsPanel::onImGui()
                 return;
             }
 
-            AnimationClip clip;
-            if (!Assets().importAnimation(relPath, skeleton, clip, keepRootMotion))
+            std::vector<AnimationClip> clips;
+            if (!Assets().importAnimations(relPath, skeleton, clips, keepRootMotion))
             {
                 Log::error("AssetsPanel: could not import animation from '%s'", relPath.c_str());
                 app().toasts().error("Could not read animation from " +
@@ -1527,35 +1527,58 @@ void AssetsPanel::onImGui()
                 return;
             }
 
-            // Every clip in a Mixamo pack carries the exact same in-file name
-            // ("mixamo.com") - loading a walk, an attack and an idle into
-            // one Animator under that name would make play() unable to
-            // tell them apart, only ever finding the first. The source
-            // file's own name is unique by construction (it is a file in
-            // this folder), so it becomes the clip's name here regardless
-            // of what the FBX itself called it - Animator::play() then
-            // takes exactly the stem this file's icon already shows.
             const std::string relStem = FileSystem::baseName(relPath);
-            clip.setName(relStem);
-
             const std::string source = FileSystem::getSingleton().resolve(relPath);
             const std::string base =
                 source.empty() ? app().assetBrowserRoot() + "/" + relPath : source;
             const usize sourceDot = base.find_last_of('.');
-            const std::string animOutput =
-                (sourceDot == std::string::npos ? base : base.substr(0, sourceDot)) + ".ranim";
+            const std::string outputStem =
+                sourceDot == std::string::npos ? base : base.substr(0, sourceDot);
 
-            if (!RadionSkeletonIO::saveAnimation(animOutput, skeleton, clip))
+            usize written = 0;
+            std::string lastOutput;
+            for (AnimationClip& clip : clips)
             {
-                Log::error("AssetsPanel: could not write animation '%s'", animOutput.c_str());
-                app().toasts().error("Could not write " + FileSystem::fileName(animOutput));
+                // Every clip in a Mixamo pack carries the exact same in-file
+                // name ("mixamo.com") - loading a walk, an attack and an idle
+                // into one Animator under that name would make play() unable
+                // to tell them apart, only ever finding the first. With a
+                // single clip the source file's own name is unique by
+                // construction (it is a file in this folder), so it becomes
+                // the clip's name regardless of what the file called it.
+                // A file holding several clips has to keep their own names
+                // instead - that is all play() has left to separate them.
+                const std::string animOutput =
+                    clips.size() == 1
+                        ? outputStem + ".ranim"
+                        : outputStem + "_" + FileSystem::sanitizeName(clip.name()) + ".ranim";
+                if (clips.size() == 1)
+                    clip.setName(relStem);
+
+                if (!RadionSkeletonIO::saveAnimation(animOutput, skeleton, clip))
+                {
+                    Log::error("AssetsPanel: could not write animation '%s'", animOutput.c_str());
+                    continue;
+                }
+                Log::info("AssetsPanel: generated '%s' from '%s' against '%s'", animOutput.c_str(),
+                          relPath.c_str(), skeletonPath.c_str());
+                lastOutput = animOutput;
+                ++written;
+            }
+
+            if (written == 0)
+            {
+                app().toasts().error("Could not write .ranim beside " +
+                                     FileSystem::fileName(relPath));
                 return;
             }
 
             mEntriesDirty = true;
-            Log::info("AssetsPanel: generated '%s' from '%s' against '%s'", animOutput.c_str(),
-                      relPath.c_str(), skeletonPath.c_str());
-            app().toasts().success("Generated " + FileSystem::fileName(animOutput));
+            if (written == 1)
+                app().toasts().success("Generated " + FileSystem::fileName(lastOutput));
+            else
+                app().toasts().success("Generated " + std::to_string(written) + " clips from " +
+                                       FileSystem::fileName(relPath));
         };
 
         if (!ImGui::BeginPopupContextItem())
@@ -1628,8 +1651,25 @@ void AssetsPanel::onImGui()
                                      stem + "_height.png");
             }
         }
-        if (prefab && ImGui::MenuItem(ICON_MDI_PACKAGE_VARIANT " Instantiate"))
-            instantiatePrefab(relPath);
+        if (prefab)
+        {
+            if (ImGui::MenuItem(ICON_MDI_PACKAGE_VARIANT " Instantiate"))
+                instantiatePrefab(relPath);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Drops a copy of this prefab into the scene at the 3D cursor, "
+                                  "linked to the file it came from.");
+            const bool busy = app().playing() || app().editingPrefab();
+            ImGui::BeginDisabled(busy);
+            if (ImGui::MenuItem(ICON_MDI_PENCIL_BOX_OUTLINE " Edit Prefab"))
+                app().openPrefabForEdit(relPath);
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("%s", busy
+                                            ? (app().playing()
+                                                   ? "Stop Play before editing a prefab."
+                                                   : "Close the prefab already open first.")
+                                            : EditorApplication::editPrefabTooltip());
+        }
         if (script && ImGui::MenuItem(ICON_MDI_CONTENT_COPY " Copy Script Path"))
             ImGui::SetClipboardText(relPath.c_str());
         ImGui::Separator();

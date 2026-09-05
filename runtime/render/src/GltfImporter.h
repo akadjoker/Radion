@@ -25,6 +25,12 @@ public:
 };
 
 bool loadGltfSkeleton(const std::string& filename, FileSystem& files, Skeleton& skeleton);
+// A glTF file carries any number of animations; loadGltfAnimations() returns
+// every one that drives a bone of `skeleton`, each named after the animation
+// itself. loadGltfAnimation() keeps the one-clip-per-file contract the other
+// formats' loaders share and hands back the first of them.
+bool loadGltfAnimations(const std::string& filename, FileSystem& files, const Skeleton& skeleton,
+                        std::vector<AnimationClip>& clips);
 bool loadGltfAnimation(const std::string& filename, FileSystem& files, const Skeleton& skeleton,
                        AnimationClip& clip);
 

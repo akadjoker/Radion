@@ -207,8 +207,17 @@ public:
     // Opaque orders pipeline, then mesh (so same-mesh packets end up adjacent
     // and can collapse into one instanced draw), then front-to-back for
     // early-Z. Transparent is led by distance, back-to-front, because
-    // blending is order-dependent.
-    void sort();
+    // blending is order-dependent. `depthOnly` sorts just Opaque and
+    // AlphaTest - the two categories a shadow view ever draws.
+    void sort(bool depthOnly = false);
+
+    // Unique across every list and every clear(): a pass that uploads this
+    // list's instances can tell whether the list it is holding is the same
+    // build it uploaded last time, whichever list object it came from.
+    u64 buildId() const
+    {
+        return mBuildId;
+    }
 
     const std::vector<RenderPacket>& packets(RenderCategory category) const;
 
@@ -270,6 +279,8 @@ private:
     u32 mFilter = 0;
     Sphere mCullSphere;
     RenderListStats mStats;
+    u64 mBuildId = 0;
+    static u64 sNextBuildId;
 };
 
 // What a shadow-casting view needs from whoever owns the scene. scene/ sits

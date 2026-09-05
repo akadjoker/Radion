@@ -221,17 +221,14 @@ PipelineHandle DepthPass::pointPipelineFor(const VertexLayout& layout, bool skin
     return pipeline;
 }
 
-bool DepthPass::collectInstances(const FrameContext& frame, RenderCategory category)
+void DepthPass::appendInstances(const RenderList& list, RenderCategory category)
 {
-    const std::vector<RenderPacket>& packets = frame.list->packets(category);
-    mInstances.clear();
-    mPalettes.clear();
-    mInstances.reserve(packets.size());
+    const std::vector<RenderPacket>& packets = list.packets(category);
     for (const RenderPacket& packet : packets)
     {
-        const RenderInstance& source = frame.list->instance(packet.instance);
+        const RenderInstance& source = list.instance(packet.instance);
         GPUInstance instance;
-        instance.model = frame.list->models()[packet.instance];
+        instance.model = list.models()[packet.instance];
         instance.paletteOffset = static_cast<u32>(mPalettes.size());
         instance.padding[0] = instance.padding[1] = instance.padding[2] = 0;
         if (source.palette)
@@ -247,18 +244,43 @@ bool DepthPass::collectInstances(const FrameContext& frame, RenderCategory categ
         }
         mInstances.push_back(instance);
     }
-    if (!ensureInstanceCapacity(static_cast<u32>(mInstances.size())))
-        return false;
+}
+
+bool DepthPass::collectInstances(const FrameContext& frame)
+{
     GPU& gpu = GPU::getSingleton();
-    gpu.updateBuffer(mInstanceBuffer, 0, mInstances.size() * sizeof(GPUInstance), mInstances.data());
+    const RenderList& list = *frame.list;
+    // Both categories go up in one buffer, Opaque first: a list is drawn
+    // Opaque then AlphaTest, and rebuilding the whole thing between the two
+    // was one upload per category per view - two per cascade, twelve per
+    // shadowed point light. The build id says whether the list changed since
+    // the last upload at all.
+    if (list.buildId() != mUploadedBuild)
+    {
+        mInstances.clear();
+        mPalettes.clear();
+        mInstances.reserve(list.packets(RenderCategory::Opaque).size() +
+                           list.packets(RenderCategory::AlphaTest).size());
+        appendInstances(list, RenderCategory::Opaque);
+        mAlphaTestBase = static_cast<u32>(mInstances.size());
+        appendInstances(list, RenderCategory::AlphaTest);
+        if (!ensureInstanceCapacity(static_cast<u32>(mInstances.size())))
+            return false;
+        if (!mInstances.empty())
+            gpu.updateBuffer(mInstanceBuffer, 0, mInstances.size() * sizeof(GPUInstance),
+                             mInstances.data());
+        if (!mPalettes.empty())
+        {
+            if (!ensurePaletteCapacity(static_cast<u32>(mPalettes.size())))
+                return false;
+            gpu.updateBuffer(mPaletteBuffer, 0, mPalettes.size() * sizeof(glm::mat4),
+                             mPalettes.data());
+        }
+        mUploadedBuild = list.buildId();
+    }
     gpu.bindStorage(BindingInstances, mInstanceBuffer);
     if (!mPalettes.empty())
-    {
-        if (!ensurePaletteCapacity(static_cast<u32>(mPalettes.size())))
-            return false;
-        gpu.updateBuffer(mPaletteBuffer, 0, mPalettes.size() * sizeof(glm::mat4), mPalettes.data());
         gpu.bindStorage(BindingPalettes, mPaletteBuffer);
-    }
     return true;
 }
 
@@ -289,8 +311,9 @@ void DepthPass::drawCategory(const FrameContext& frame, RenderCategory category,
     const std::vector<RenderPacket>& packets = frame.list->packets(category);
     if (packets.empty())
         return;
-    if (!collectInstances(frame, category))
+    if (!collectInstances(frame))
         return;
+    const u32 instanceBase = category == RenderCategory::AlphaTest ? mAlphaTestBase : 0u;
 
     GPU& gpu = GPU::getSingleton();
     const CameraBlock camera{frame.viewProjection, frame.clipPlane,
@@ -335,7 +358,7 @@ void DepthPass::drawCategory(const FrameContext& frame, RenderCategory category,
             DrawGroup& group = groupFor(instance.mesh, pipeline);
             const SubMesh& submesh = mesh->submeshes[instance.submesh];
             group.commands.push_back({submesh.indexCount, 1u, submesh.indexOffset, 0,
-                                      static_cast<u32>(packetIndex)});
+                                      instanceBase + static_cast<u32>(packetIndex)});
             ++commandCount;
         }
 
@@ -431,7 +454,7 @@ void DepthPass::drawCategory(const FrameContext& frame, RenderCategory category,
                 draw.first = submesh.indexOffset;
                 draw.count = submesh.indexCount;
                 draw.instanceCount = static_cast<u32>(end - i);
-                draw.firstInstance = static_cast<u32>(i);
+                draw.firstInstance = instanceBase + static_cast<u32>(i);
                 gpu.draw(draw);
             }
         }
@@ -495,8 +518,9 @@ void DepthPass::executePoint(const FrameContext& frame, const glm::vec3& lightPo
 void DepthPass::drawPointCategory(const FrameContext& frame, RenderCategory category)
 {
     const std::vector<RenderPacket>& packets = frame.list->packets(category);
-    if (packets.empty() || !collectInstances(frame, category))
+    if (packets.empty() || !collectInstances(frame))
         return;
+    const u32 instanceBase = category == RenderCategory::AlphaTest ? mAlphaTestBase : 0u;
 
     GPU& gpu = GPU::getSingleton();
     AssetManager& assets = Assets();
@@ -546,7 +570,7 @@ void DepthPass::drawPointCategory(const FrameContext& frame, RenderCategory cate
                 draw.first = submesh.indexOffset;
                 draw.count = submesh.indexCount;
                 draw.instanceCount = static_cast<u32>(end - i);
-                draw.firstInstance = static_cast<u32>(i);
+                draw.firstInstance = instanceBase + static_cast<u32>(i);
                 gpu.draw(draw);
             }
         }

@@ -72,8 +72,11 @@ public:
                      const std::string& surfacePath = std::string());
 
     s32 addDecal(const Decal& decal);
+    // Mutable access marks every cached projection stale: the caller may
+    // change position, rotation, size or layer, and nothing here can tell.
     Decal& decal(u32 index)
     {
+        mProjectionsDirty = true;
         return mDecals[index];
     }
     const Decal& decal(u32 index) const
@@ -91,7 +94,13 @@ public:
     void clear()
     {
         mDecals.clear();
+        mProjections.clear();
     }
+
+    // makeProjection(decal(index)), cached: the decals are authored content
+    // that rarely changes, and Lighting::submitDecals() asks for every one
+    // every frame.
+    const glm::mat4& projection(u32 index);
 
     // Places a decal centred on a hit surface, its box's +Z rotated onto
     // `normal` - the same axis the slope fade compares the surface against.
@@ -137,6 +146,8 @@ private:
     u32 mLayerCount = 0;
 
     std::vector<Decal> mDecals;
+    std::vector<glm::mat4> mProjections; // parallel to mDecals
+    bool mProjectionsDirty = false;
 };
 
 } // namespace Radion
