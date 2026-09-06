@@ -206,6 +206,13 @@ public:
     static int getMouseX();
     static int getMouseY();
     static void setMousePosition(int x, int y);
+    // getMousePosition()/getMouseDelta() report (rawPosition - offset) * scale.
+    // Both default to identity (0 offset, 1 scale), so a standalone build
+    // that never calls these keeps raw window-pixel coordinates. A host that
+    // embeds the game in a sub-rectangle of the window (the editor's Game
+    // view) calls both once a frame from that rectangle's on-screen position
+    // and its size ratio against the logical/render resolution, so scripts
+    // read coordinates local to that view instead of the whole window.
     static void setMouseOffset(int offsetX, int offsetY);
     static void setMouseScale(float scaleX, float scaleY);
 

@@ -62,13 +62,11 @@ std::string joinPath(const std::string& directory, const std::string& name)
 }
 
 // A texture reference embedded in an FBX is routinely the file's ORIGINAL
-// absolute path on whoever exported it, not one relative to this file -
-// Mixamo's own temp directories are a common example, and joinPath() alone
-// turns that into a path that never resolves. LumixEngine's own importer
-// (model_importer.cpp's findTexture()) hits the exact same thing and falls
-// back to the bare filename beside the mesh, then that mesh's own textures/
-// subfolder - this does the same, minus the multi-extension guessing Lumix
-// also does, since the embedded name already carries the right one here.
+// absolute path on whoever exported it, not one relative to this file, and
+// joinPath() alone turns that into a path that never resolves. Falls back to
+// the bare filename beside the mesh, then that mesh's own textures/
+// subfolder. No extension guessing: the embedded name already carries the
+// right one.
 std::string resolveTextureFile(FileSystem& files, const std::string& directory,
                                const std::string& embeddedPath)
 {

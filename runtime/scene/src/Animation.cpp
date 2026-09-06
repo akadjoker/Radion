@@ -108,6 +108,7 @@ void Animator::bind(AnimationSetHandle animations)
     if (set)
     {
         set->skeleton.bindPose(mLocalPose);
+        mAuthoredPose = mLocalPose;
         mScratch.resize(set->skeleton.boneCount());
         set->skeleton.evaluate(mLocalPose, mGlobalPose, mPalette);
         mPrevPalette = mPalette;
@@ -115,6 +116,7 @@ void Animator::bind(AnimationSetHandle animations)
     else
     {
         mLocalPose.clear();
+        mAuthoredPose.clear();
         mScratch.clear();
         mGlobalPose.clear();
         mPalette.clear();
@@ -147,6 +149,18 @@ void Animator::play(const std::string& clip, PlayMode mode, f32 blendTime)
     layer(0).play(clip, mode, blendTime);
 }
 
+// play() only records the clip's NAME - the pointer is resolved here. update()
+// runs after every script in the frame, so a layer asked for its duration or
+// progress in the same on_start() that played it answered from a null clip:
+// zero length, zero progress, never finished. Anything reading that state has
+// to run this first.
+void Animator::resolvePendingClips()
+{
+    for (AnimationLayer& layer : mLayers)
+        if (!layer.mCurrent && !layer.mCurrentName.empty())
+            layer.mCurrent = findClip(layer.mCurrentName);
+}
+
 const AnimationClip* Animator::findClip(const std::string& name) const
 {
     const AnimationSet* set = Animations().get(mAnimations);
@@ -170,10 +184,9 @@ void Animator::update(f32 deltaTime)
     {
         set->skeleton.bindPose(mLocalPose);
         const f32 dt = std::isfinite(deltaTime) ? glm::max(deltaTime, 0.0f) : 0.0f;
+        resolvePendingClips();
         for (AnimationLayer& layer : mLayers)
         {
-            if (!layer.mCurrent && !layer.mCurrentName.empty())
-                layer.mCurrent = findClip(layer.mCurrentName);
             if (!layer.mCurrent)
                 continue;
             // Paused freezes advancement (time, crossfade) but not sampling -
@@ -214,6 +227,20 @@ void Animator::update(f32 deltaTime)
             applyClip(layer.mCurrent, currentTime, layer.mPrevious ? layer.mBlend : 1.0f,
                      layer.mMask, mLocalPose, mScratch);
         }
+        // Animation is the pose source in playback mode. IK below may rewrite
+        // mLocalPose, but the next frame must start from this unsolved pose,
+        // just like Wicked rebuilds its transform hierarchy before IK.
+        mAuthoredPose = mLocalPose;
+    }
+    else if (mPoseEditMode && !mSkinOnly)
+    {
+        // Pose editing has no clip sampling to restore the input pose for us.
+        // Reusing last frame's solved mLocalPose made constrained IK compound
+        // forever, most visibly twisting a leg around an unreachable target.
+        if (mAuthoredPose.size() == set->skeleton.boneCount())
+            mLocalPose = mAuthoredPose;
+        else
+            mAuthoredPose = mLocalPose;
     }
     set->skeleton.evaluate(mLocalPose, mGlobalPose, mPalette);
 
@@ -256,6 +283,14 @@ u32 Animator::ikChainCount() const
     return static_cast<u32>(mIKChains.size());
 }
 
+bool Animator::removeIKChain(u32 index)
+{
+    if (index >= mIKChains.size())
+        return false;
+    mIKChains.erase(mIKChains.begin() + static_cast<std::ptrdiff_t>(index));
+    return true;
+}
+
 void Animator::clearIKChains()
 {
     mIKChains.clear();
@@ -263,6 +298,8 @@ void Animator::clearIKChains()
 
 void Animator::setPoseEditMode(bool enabled)
 {
+    if (enabled && !mPoseEditMode)
+        mAuthoredPose = mLocalPose;
     mPoseEditMode = enabled;
 }
 
@@ -294,7 +331,13 @@ bool Animator::skinOnly() const
 void Animator::setBoneLocalPose(u32 bone, const LocalPose& pose)
 {
     if (bone < mLocalPose.size())
+    {
         mLocalPose[bone] = pose;
+        // Ragdoll writes the final physics pose while mSkinOnly is active; it
+        // must not replace the hand-authored pose that should return later.
+        if (!mSkinOnly && bone < mAuthoredPose.size())
+            mAuthoredPose[bone] = pose;
+    }
 }
 
 bool Animator::boneGlobalPosition(s32 bone, glm::vec3& out) const
@@ -313,6 +356,10 @@ const Skeleton* Animator::skeleton() const
 const std::vector<LocalPose>& Animator::localPose() const
 {
     return mLocalPose;
+}
+const std::vector<LocalPose>& Animator::authoredPose() const
+{
+    return mAuthoredPose;
 }
 const std::vector<glm::mat4>& Animator::globalPose() const
 {

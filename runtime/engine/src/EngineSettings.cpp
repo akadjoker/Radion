@@ -316,6 +316,9 @@ bool EngineSettings::load(Engine& engine, const std::string& filename)
         read(*node, "showPhysicsShapes", engine.debugShowPhysicsShapes);
         read(*node, "showPhysicsContacts", engine.debugShowPhysicsContacts);
         read(*node, "showPhysicsJoints", engine.debugShowPhysicsJoints);
+        read(*node, "drawInGame", engine.debugDrawInGame);
+        read(*node, "showVehicleWheels", engine.debugShowVehicleWheels);
+        read(*node, "showVehicleContacts", engine.debugShowVehicleContacts);
         read(*node, "showAIObstacles", engine.debugShowAIObstacles);
         read(*node, "showAIContainment", engine.debugShowAIContainment);
         read(*node, "showAIAgents", engine.debugShowAIAgents);
@@ -377,6 +380,9 @@ bool EngineSettings::save(const Engine& engine, const std::string& filename)
     root["debug"]["showPhysicsShapes"] = engine.debugShowPhysicsShapes;
     root["debug"]["showPhysicsContacts"] = engine.debugShowPhysicsContacts;
     root["debug"]["showPhysicsJoints"] = engine.debugShowPhysicsJoints;
+    root["debug"]["drawInGame"] = engine.debugDrawInGame;
+    root["debug"]["showVehicleWheels"] = engine.debugShowVehicleWheels;
+    root["debug"]["showVehicleContacts"] = engine.debugShowVehicleContacts;
     root["debug"]["showAIObstacles"] = engine.debugShowAIObstacles;
     root["debug"]["showAIContainment"] = engine.debugShowAIContainment;
     root["debug"]["showAIAgents"] = engine.debugShowAIAgents;

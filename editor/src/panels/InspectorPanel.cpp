@@ -29,7 +29,9 @@
 #include "MeshRenderer.h"
 #include "MorphRenderer.h"
 #include "NavMeshBehavior.h"
+#include "Mirror.h"
 #include "Ocean.h"
+#include "Water.h"
 #include "PathfindBehavior.h"
 #include "ParticleEffect.h"
 #include "ParticleEmitter.h"
@@ -48,6 +50,10 @@
 #include "SelfDestroy.h"
 #include "SoftBodyComponent.h"
 #include "TagAttachment.h"
+#include "VehicleComponent.h"
+#include "MotorcycleComponent.h"
+#include "SkidMarksComponent.h"
+#include "dynamics/MotorcycleController.h"
 #include "Waypoints.h"
 #include "ZenBehaviour.h"
 #include "Text3D.h"
@@ -90,6 +96,16 @@ Material defaultPrimitiveMaterial()
     return material;
 }
 
+// See HierarchyPanel.cpp's own copy of this overload: a flat sheet is seen
+// from both sides as soon as it leaves the ground plane.
+Material defaultPrimitiveMaterial(bool twoSided)
+{
+    Material material = defaultPrimitiveMaterial();
+    if (twoSided)
+        material.flags |= MaterialTwoSided;
+    return material;
+}
+
 // What a routing behavior is missing, or null when it has a source to route
 // over. Both behaviors take an explicit source if given one and otherwise
 // read the scene's, and both return silently when neither exists - which
@@ -104,7 +120,8 @@ const char* routingBehaviorWarning(const AI::Behavior& behavior, const Scene& sc
         if (navMeshBehavior.navMesh() || scene.navMesh())
             return nullptr;
         return "No baked NavMeshSurface in the scene - this behavior does nothing. Add a "
-               "NavMeshSurface to the level mesh and bake it.";
+               "NavMeshSurface (its own object is fine - point its Sources at the level "
+               "meshes) and bake it.";
     }
     if (behavior.type() == AI::BehaviorType::Pathfind)
     {
@@ -257,9 +274,8 @@ bool createAnimator(GameObject& object, const std::string& skeletonFile,
 
 // One component's row: bullet + name, with a small remove button
 // right-aligned - the editor had no way at all to detach a component once
-// added (Lumix's property_grid.cpp draws the same idea as a "..." context
-// menu with "Remove component"; a direct button reads faster for the one
-// action we offer). Returns true the frame the button is clicked - the
+// added, and a direct button reads faster than a context menu for the one
+// action offered here. Returns true the frame the button is clicked - the
 // caller must stop touching that component's pointer immediately (it may
 // already be gone by the time drawComponentList() processes the removal,
 // once every component this frame has had its turn) and must not call this
@@ -878,6 +894,15 @@ void InspectorPanel::drawComponentList(GameObject& object)
     drawComponentInstances<SoftBody>(object, app(), toRemove, "SoftBody",
                                      [this](SoftBody& component)
                                      { drawSoftBodyComponent(component); });
+    drawComponentInstances<Vehicle>(object, app(), toRemove, "Vehicle",
+                                    [this, &object](Vehicle& component)
+                                    { drawVehicleComponent(object, component); });
+    drawComponentInstances<Motorcycle>(object, app(), toRemove, "Motorcycle",
+                                       [this, &object](Motorcycle& component)
+                                       { drawMotorcycleComponent(object, component); });
+    drawComponentInstances<SkidMarks>(object, app(), toRemove, "SkidMarks",
+                                      [this, &object](SkidMarks& component)
+                                      { drawSkidMarksComponent(object, component); });
     drawComponentInstances<Fracture>(object, app(), toRemove, "Fracture",
                                      [this](Fracture& component)
                                      { drawFractureComponent(component); });
@@ -919,9 +944,37 @@ void InspectorPanel::drawComponentList(GameObject& object)
                                                     [this, &object](Physics::RigidBody& component)
                                                     { drawRigidBodyComponent(object, component); });
     }
-    drawComponentInstances<Physics::Joint>(object, app(), toRemove, "Joint",
-                                            [this, &object](Physics::Joint& component)
-                                            { drawJointComponent(object, component); });
+    // Joint subclasses share the Joint component slot internally, but they
+    // are authored as distinct components. Drawing each concrete class also
+    // keeps the editor from offering an in-place class change: removing the
+    // current joint from inside forEachComponent() used to leave that loop
+    // advancing through a freed pointer.
+    drawComponentInstances<Physics::DistanceJoint>(
+        object, app(), toRemove, "DistanceJoint",
+        [this, &object](Physics::DistanceJoint& component)
+        { drawJointComponent(object, component); });
+    drawComponentInstances<Physics::FixedJoint>(
+        object, app(), toRemove, "FixedJoint", [this, &object](Physics::FixedJoint& component)
+        { drawJointComponent(object, component); });
+    drawComponentInstances<Physics::HingeJoint>(
+        object, app(), toRemove, "HingeJoint", [this, &object](Physics::HingeJoint& component)
+        { drawJointComponent(object, component); });
+    drawComponentInstances<Physics::SliderJoint>(
+        object, app(), toRemove, "SliderJoint", [this, &object](Physics::SliderJoint& component)
+        { drawJointComponent(object, component); });
+    drawComponentInstances<Physics::PistonJoint>(
+        object, app(), toRemove, "PistonJoint", [this, &object](Physics::PistonJoint& component)
+        { drawJointComponent(object, component); });
+    drawComponentInstances<Physics::UniversalJoint>(
+        object, app(), toRemove, "UniversalJoint",
+        [this, &object](Physics::UniversalJoint& component)
+        { drawJointComponent(object, component); });
+    drawComponentInstances<Physics::PointJoint>(
+        object, app(), toRemove, "PointJoint", [this, &object](Physics::PointJoint& component)
+        { drawJointComponent(object, component); });
+    drawComponentInstances<Physics::WheelJoint>(
+        object, app(), toRemove, "WheelJoint", [this, &object](Physics::WheelJoint& component)
+        { drawJointComponent(object, component); });
     drawComponentInstances<AudioPlayer>(object, app(), toRemove, "AudioPlayer",
                                         [this](AudioPlayer& component) { drawAudioPlayerComponent(component); });
     drawComponentInstances<ZenBehaviour>(object, app(), toRemove, "Zen Behaviour",
@@ -1064,6 +1117,24 @@ void InspectorPanel::drawComponentList(GameObject& object)
             toRemove = component;
         else
             drawOceanComponent(*component);
+        ImGui::PopID();
+    }
+    if (Water* component = object.getComponent<Water>())
+    {
+        ImGui::PushID("Water");
+        if (drawComponentHeader(app(), "Water", *component))
+            toRemove = component;
+        else
+            drawWaterComponent(object, *component);
+        ImGui::PopID();
+    }
+    if (Mirror* component = object.getComponent<Mirror>())
+    {
+        ImGui::PushID("Mirror");
+        if (drawComponentHeader(app(), "Mirror", *component))
+            toRemove = component;
+        else
+            drawMirrorComponent(object, *component);
         ImGui::PopID();
     }
     if (VoxelWorldComponent* component = object.getComponent<VoxelWorldComponent>())
@@ -2170,7 +2241,11 @@ void InspectorPanel::drawGrassComponent(Grass& grass)
     static f32 paintRadius = 20.0f;
     static int paintCount = 100;
     ImGui::DragFloat("Paint radius", &paintRadius, 0.5f, 0.1f, 10000.0f);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Radius used by Plant grass, Erase grass and the click-in-viewport "
+                          "modes below.");
     ImGui::DragInt("Paint count", &paintCount, 1.0f, 1, 1000000);
+    app().vegetationPlacementRadius() = paintRadius;
     if (ImGui::Button("Plant grass", ImVec2(-FLT_MIN, 0.0f)))
     {
         glm::vec3 centre = app().cursor3D();
@@ -2180,6 +2255,18 @@ void InspectorPanel::drawGrassComponent(Grass& grass)
         if (grass.paint(centre, paintRadius, static_cast<u32>(paintCount)) > 0)
             app().markDirty();
     }
+    if (ImGui::Button("Erase grass", ImVec2(-FLT_MIN, 0.0f)))
+    {
+        glm::vec3 centre = app().cursor3D();
+        if (grass.owner())
+            centre = glm::vec3(glm::inverse(grass.owner()->globalTransform()) * glm::vec4(centre, 1.0f));
+        app().recordUndo();
+        if (grass.erase(centre, paintRadius) > 0)
+            app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Removes every tuft within Paint radius of the 3D cursor. Unlike "
+                          "Clear grass, everything outside the radius is left alone.");
     if (ImGui::Button("Plant one here", ImVec2(-FLT_MIN, 0.0f)))
     {
         glm::vec3 centre = app().cursor3D();
@@ -2206,6 +2293,17 @@ void InspectorPanel::drawGrassComponent(Grass& grass)
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("While on, clicking a surface in the viewport plants a tuft there "
                               "instead of selecting it.");
+        ImGui::SameLine();
+        bool eraseOnClick =
+            app().vegetationPlacementMode() == EditorApplication::VegetationPlacementMode::GrassErase;
+        if (ImGui::Checkbox("Erase on click", &eraseOnClick))
+            app().vegetationPlacementMode() = eraseOnClick
+                ? EditorApplication::VegetationPlacementMode::GrassErase
+                : EditorApplication::VegetationPlacementMode::None;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("While on, clicking a surface in the viewport removes every tuft "
+                              "within Paint radius of the click instead of selecting it. Turning "
+                              "this on turns Place grass on click off, and vice versa.");
     }
     if (ImGui::Button("Clear grass", ImVec2(-FLT_MIN, 0.0f)) && grass.count() > 0)
     {
@@ -2213,6 +2311,9 @@ void InspectorPanel::drawGrassComponent(Grass& grass)
         grass.clear();
         app().markDirty();
     }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Removes every tuft on this component, regardless of position. Use "
+                          "Erase grass instead to remove only what is near the cursor.");
     ImGui::Unindent(14.0f);
 }
 
@@ -2543,7 +2644,11 @@ void InspectorPanel::drawForestComponent(Forest& forest)
     static f32 paintRadius = 20.0f;
     static int paintCount = 100;
     ImGui::DragFloat("Paint radius", &paintRadius, 0.5f, 0.1f, 10000.0f);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Radius used by Plant trees, Erase trees and the click-in-viewport "
+                          "modes below.");
     ImGui::DragInt("Paint count", &paintCount, 1.0f, 1, 1000000);
+    app().vegetationPlacementRadius() = paintRadius;
     if (ImGui::Button("Plant trees", ImVec2(-FLT_MIN, 0.0f)) && forest.speciesCount() > 0)
     {
         glm::vec3 centre = app().cursor3D();
@@ -2553,6 +2658,18 @@ void InspectorPanel::drawForestComponent(Forest& forest)
         if (forest.paint(centre, paintRadius, static_cast<u32>(paintCount)) > 0)
             app().markDirty();
     }
+    if (ImGui::Button("Erase trees", ImVec2(-FLT_MIN, 0.0f)))
+    {
+        glm::vec3 centre = app().cursor3D();
+        if (forest.owner())
+            centre = glm::vec3(glm::inverse(forest.owner()->globalTransform()) * glm::vec4(centre, 1.0f));
+        app().recordUndo();
+        if (forest.erase(centre, paintRadius) > 0)
+            app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Removes every tree within Paint radius of the 3D cursor. Unlike "
+                          "Clear trees, everything outside the radius is left alone.");
     if (ImGui::Button("Plant one here", ImVec2(-FLT_MIN, 0.0f)) && forest.speciesCount() > 0)
     {
         // paint() only ever scatters (it rejects radius <= 0 outright) -
@@ -2582,6 +2699,19 @@ void InspectorPanel::drawForestComponent(Forest& forest)
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("While on, clicking a surface in the viewport plants the selected "
                               "species there instead of selecting it.");
+        ImGui::SameLine();
+    }
+    {
+        bool eraseOnClick =
+            app().vegetationPlacementMode() == EditorApplication::VegetationPlacementMode::TreeErase;
+        if (ImGui::Checkbox("Erase on click", &eraseOnClick))
+            app().vegetationPlacementMode() = eraseOnClick
+                ? EditorApplication::VegetationPlacementMode::TreeErase
+                : EditorApplication::VegetationPlacementMode::None;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("While on, clicking a surface in the viewport removes every tree "
+                              "within Paint radius of the click instead of selecting it. Turning "
+                              "this on turns Place tree on click off, and vice versa.");
     }
     if (forest.count() > 0 && ImGui::Button("Clear trees", ImVec2(-FLT_MIN, 0.0f)))
     {
@@ -2589,6 +2719,9 @@ void InspectorPanel::drawForestComponent(Forest& forest)
         forest.clear();
         app().markDirty();
     }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Removes every tree on this component, regardless of position. Use "
+                          "Erase trees instead to remove only what is near the cursor.");
     ImGui::Text("Trees: %u", forest.count());
     ImGui::Unindent(14.0f);
 }
@@ -2782,6 +2915,356 @@ void InspectorPanel::drawOceanComponent(Ocean& ocean)
     if (ImGui::ColorEdit3("Underwater color", &color.x)) { ocean.setUnderwaterColor(color); changed = true; }
     int debugMode = ocean.debugMode();
     if (ImGui::DragInt("Debug mode", &debugMode, 1.0f, 0, 16)) { ocean.setDebugMode(debugMode); changed = true; }
+
+    if (changed)
+        app().markDirty();
+    ImGui::Unindent(14.0f);
+}
+
+void InspectorPanel::drawWaterComponent(GameObject& object, Water& water)
+{
+    (void)object;
+    bool changed = false;
+    ImGui::Indent(14.0f);
+
+    ImGui::SeparatorText("Shape");
+    const char* shapeNames[] = {"Plane", "Disc", "Ellipse", "Custom"};
+    int shapeIndex = static_cast<int>(water.shape());
+    if (ImGui::Combo("Shape", &shapeIndex, shapeNames, IM_ARRAYSIZE(shapeNames)))
+    {
+        water.setShape(static_cast<Water::Shape>(glm::clamp(shapeIndex, 0, 3)));
+        changed = true;
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Plane/Disc/Ellipse (re)generate the surface mesh on this object's "
+                          "MeshRenderer whenever the shape or its dimensions change below. "
+                          "Custom leaves an already-assigned mesh alone - use it for a shoreline "
+                          "shaped by hand elsewhere.");
+
+    if (water.shape() == Water::Shape::Plane)
+    {
+        f32 width = water.width();
+        if (ImGui::DragFloat("Width", &width, 1.0f, 0.01f, 100000.0f))
+        {
+            water.setWidth(width);
+            changed = true;
+        }
+        f32 depth = water.depth();
+        if (ImGui::DragFloat("Depth", &depth, 1.0f, 0.01f, 100000.0f))
+        {
+            water.setDepth(depth);
+            changed = true;
+        }
+    }
+    else if (water.shape() == Water::Shape::Disc)
+    {
+        f32 radius = water.radiusX();
+        if (ImGui::DragFloat("Radius", &radius, 1.0f, 0.01f, 100000.0f))
+        {
+            water.setRadiusX(radius);
+            changed = true;
+        }
+    }
+    else if (water.shape() == Water::Shape::Ellipse)
+    {
+        f32 radiusX = water.radiusX();
+        if (ImGui::DragFloat("Radius X", &radiusX, 1.0f, 0.01f, 100000.0f))
+        {
+            water.setRadiusX(radiusX);
+            changed = true;
+        }
+        f32 radiusZ = water.radiusZ();
+        if (ImGui::DragFloat("Radius Z", &radiusZ, 1.0f, 0.01f, 100000.0f))
+        {
+            water.setRadiusZ(radiusZ);
+            changed = true;
+        }
+    }
+    if (water.shape() != Water::Shape::Custom)
+    {
+        int segments = static_cast<int>(water.segments());
+        if (ImGui::SliderInt("Segments", &segments, 3, 256))
+        {
+            water.setSegments(static_cast<u32>(segments));
+            changed = true;
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Plane: subdivisions per side. Disc/Ellipse: triangles around the "
+                              "rim. Every one of them is a vertex the water shader displaces and "
+                              "shades, so this is a direct cost multiplier - raise it only where "
+                              "the camera gets close enough to see the facets.");
+    }
+
+    ImGui::SeparatorText("Surface color");
+    glm::vec3 color = water.baseColor();
+    if (ImGui::ColorEdit3("Shallow color", &color.x))
+    {
+        water.setBaseColor(color);
+        changed = true;
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("The water's own colour at the surface - water.frag's baseColor, "
+                          "blended toward Deep color with depth.");
+    color = water.emissive();
+    if (ImGui::ColorEdit3("Deep color", &color.x))
+    {
+        water.setEmissive(color);
+        changed = true;
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("The colour absorption pulls toward as the column gets deeper - "
+                          "water.frag's emissive field, not an actual light emitter.");
+
+    ImGui::SeparatorText("Absorption and glint");
+    bool boolValue = water.absorptionEnabled();
+    if (ImGui::Checkbox("Absorption", &boolValue))
+    {
+        water.setAbsorptionEnabled(boolValue);
+        changed = true;
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Blends the refracted scene toward Shallow/Deep color with depth. Off "
+                          "leaves the refraction untinted.");
+    f32 value = water.absorption();
+    if (ImGui::DragFloat("Absorption distance", &value, 0.5f, 0.001f, 100000.0f))
+    {
+        water.setAbsorption(value);
+        changed = true;
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("World-space depth at which the bottom is fully replaced by Deep "
+                          "color - shallower water reads clearer, this is how far down that "
+                          "clarity reaches.");
+    boolValue = water.glintEnabled();
+    if (ImGui::Checkbox("Glint", &boolValue))
+    {
+        water.setGlintEnabled(boolValue);
+        changed = true;
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("A direct specular term that puts the sun on the water even where the "
+                          "mirrored reflection cannot show it - an enclosed courtyard whose "
+                          "near-horizontal reflected ray only ever hits a wall, for one.");
+    value = water.glintStrength();
+    if (ImGui::DragFloat("Glint strength", &value, 0.01f, 0.0f, 100.0f))
+    {
+        water.setGlintStrength(value);
+        changed = true;
+    }
+    value = water.glintPower();
+    if (ImGui::DragFloat("Glint power", &value, 1.0f, 1.0f, 4096.0f))
+    {
+        water.setGlintPower(value);
+        changed = true;
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Narrows the glint's highlight - higher is a smaller, sharper sun "
+                          "spot, lower is a broader glitter across the surface.");
+
+    ImGui::SeparatorText("Fresnel and noise");
+    value = water.fresnelBias();
+    if (ImGui::SliderFloat("Fresnel bias", &value, 0.0f, 1.0f))
+    {
+        water.setFresnelBias(value);
+        changed = true;
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Reflection mixed in even straight down the surface's own normal - 0 "
+                          "is pure refraction looking straight down, higher shows some "
+                          "reflection at every angle.");
+    value = water.fresnelScale();
+    if (ImGui::DragFloat("Fresnel scale", &value, 0.01f, 0.0f, 100.0f))
+    {
+        water.setFresnelScale(value);
+        changed = true;
+    }
+    value = water.fresnelPower();
+    if (ImGui::DragFloat("Fresnel power", &value, 0.1f, 0.1f, 4096.0f))
+    {
+        water.setFresnelPower(value);
+        changed = true;
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("How fast reflection takes over as the angle goes grazing - higher "
+                          "keeps refraction dominant until closer to the horizon.");
+    value = water.noiseScale();
+    if (ImGui::DragFloat("Noise scale", &value, 0.001f, 0.0f, 10.0f, "%.3f"))
+    {
+        water.setNoiseScale(value);
+        changed = true;
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("How far the noise map distorts the reflection/refraction lookup UVs "
+                          "- the ripple's own amplitude.");
+    boolValue = water.distortionEnabled();
+    if (ImGui::Checkbox("Distortion", &boolValue))
+    {
+        water.setDistortionEnabled(boolValue);
+        changed = true;
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Off draws a perfectly flat, undistorted reflection/refraction - "
+                          "useful to isolate whether a visual issue comes from the ripple or "
+                          "from underneath it.");
+    boolValue = water.depthRejectEnabled();
+    if (ImGui::Checkbox("Depth reject", &boolValue))
+    {
+        water.setDepthRejectEnabled(boolValue);
+        changed = true;
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Rejects a distorted refraction sample that lands nearer than the "
+                          "undistorted one - without it, geometry standing at the surface (a "
+                          "dock post, a boat hull) smears across the water around it.");
+
+    ImGui::SeparatorText("Shore and scroll");
+    value = water.shoreFade();
+    if (ImGui::DragFloat("Shore fade", &value, 0.5f, 0.001f, 100000.0f))
+    {
+        water.setShoreFade(value);
+        changed = true;
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("World-space distance from the shoreline over which distortion calms "
+                          "down, so a distorted lookup cannot drag submerged pixels up over dry "
+                          "geometry at the water's own edge.");
+    boolValue = water.shoreFadeEnabled();
+    if (ImGui::Checkbox("Shore fade opacity", &boolValue))
+    {
+        water.setShoreFadeEnabled(boolValue);
+        changed = true;
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Fades the surface's own alpha out at the shoreline instead of ending "
+                          "in a hard edge - right for water that runs out onto a shore, wrong "
+                          "for a pool whose built sides already end it (reads as a pale scum "
+                          "ramp against the stone there). Separate from Shore fade above, which "
+                          "only damps the distortion.");
+    value = water.scrollTimeScale();
+    if (ImGui::DragFloat("Scroll time scale", &value, 0.01f, -100.0f, 100.0f))
+    {
+        water.setScrollTimeScale(value);
+        changed = true;
+    }
+    value = water.scrollSpeed();
+    if (ImGui::DragFloat("Scroll speed", &value, 0.01f, -100.0f, 100.0f))
+    {
+        water.setScrollSpeed(value);
+        changed = true;
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Scroll time scale and Scroll speed together drive how fast the noise "
+                          "UV crawls across the surface (water.vert's uTimeScale/uScroll) - "
+                          "either alone at 0 leaves the noise stationary.");
+    value = water.noiseTiling();
+    if (ImGui::DragFloat("Noise tiling", &value, 0.01f, 0.0f, 1000.0f))
+    {
+        water.setNoiseTiling(value);
+        changed = true;
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("How many times the noise map repeats across the mesh's own UV - "
+                          "water.vert's uTexScale.");
+
+    if (changed)
+        app().markDirty();
+    ImGui::Unindent(14.0f);
+}
+
+void InspectorPanel::drawMirrorComponent(GameObject& object, Mirror& mirror)
+{
+    bool changed = false;
+    ImGui::Indent(14.0f);
+
+    Scene* scene = object.scene();
+    const usize mirrorCount = scene ? scene->mirrorCount() : 0;
+    const usize oceanCount = scene ? scene->oceanCount() : 0;
+    const usize waterCount = scene ? scene->waterCount() : 0;
+    if (mirrorCount > 1)
+        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f),
+                           "%zu Mirror components in this scene - Renderer::executeReflection() "
+                           "only ever reflects the first MaterialMirror surface it finds each "
+                           "frame, so only one of them actually shows a reflection.",
+                           mirrorCount);
+    if (oceanCount > 0 || waterCount > 0)
+        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f),
+                           "This scene also has %zu Ocean and %zu Water component(s) - they "
+                           "compete for the same one reflection plane, and a Mirror always wins "
+                           "over either when one is found.",
+                           oceanCount, waterCount);
+
+    f32 value = mirror.strength();
+    if (ImGui::SliderFloat("Strength", &value, 0.0f, 1.0f))
+    {
+        mirror.setStrength(value);
+        changed = true;
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("How much of the shaded colour the reflection replaces, weighted by a "
+                          "Fresnel curve so a grazing angle reflects more than a face-on one.");
+
+    static const f32 kQualityScales[] = {0.25f, 0.5f, 1.0f};
+    static const char* kQualityNames[] = {"Low", "Medium", "High"};
+    int qualityIndex = 1;
+    for (int i = 0; i < IM_ARRAYSIZE(kQualityScales); ++i)
+        if (glm::abs(mirror.resolutionScale() - kQualityScales[i]) < 0.001f)
+            qualityIndex = i;
+    if (ImGui::Combo("Quality", &qualityIndex, kQualityNames, IM_ARRAYSIZE(kQualityNames)))
+    {
+        mirror.setResolutionScale(kQualityScales[qualityIndex]);
+        changed = true;
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Resolution of the reflection texture, as a fraction of the screen. "
+                          "Only matters when this is the one Mirror the scene actually reflects "
+                          "through this frame - give High to whichever one the camera is pointed "
+                          "at, Low to a background one.");
+
+    value = mirror.bumpStrength();
+    if (ImGui::SliderFloat("Bump strength", &value, 0.0f, 0.05f, "%.3f"))
+    {
+        mirror.setBumpStrength(value);
+        changed = true;
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Distorts the reflection using this material's own Normal map - 0 is "
+                          "a perfectly flat mirror, higher looks like slightly uneven or rippled "
+                          "glass. Needs a Normal texture assigned on the mesh's material to do "
+                          "anything.");
+
+    value = mirror.fovZoom();
+    if (value <= 0.0f)
+        mirror.setFovZoom(1.0f);
+    if (ImGui::SliderFloat("Zoom", &value, 0.3f, 3.0f, "%.2f"))
+    {
+        mirror.setFovZoom(value);
+        changed = true;
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Widens (>1) or narrows (<1) the reflected camera's own frustum, "
+                          "already fitted to this Mirror's own rectangle - 1 is that exact fit. "
+                          "Above 1 buys a little extra room past the edges (useful with Bump); "
+                          "below 1 crops in, more distortion at the rim either way.");
+
+    value = mirror.farPlane();
+    if (ImGui::DragFloat("Far plane", &value, 10.0f, 0.0f, 100000.0f,
+                         value <= 0.0f ? "Auto" : "%.0f"))
+    {
+        mirror.setFarPlane(value);
+        changed = true;
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("How far the reflected camera can see. 0 is automatic - twice the "
+                          "distance to the mirror, floored at 5000 - which Renderer:: "
+                          "executeReflection() has no better guess than since a scene's real "
+                          "far plane is not tracked anywhere past the main camera's own "
+                          "projection matrix. Set this by hand if the reflection is missing "
+                          "anything that should be far behind the mirror.");
+
+    if (!object.getComponent<MeshRenderer>())
+        ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f),
+                           "No MeshRenderer on this object - the mirror has no surface to draw "
+                           "or reflect through.");
 
     if (changed)
         app().markDirty();
@@ -3380,6 +3863,21 @@ void InspectorPanel::drawAddComponentSection(GameObject& object)
                 app().markDirty();
             }
             ImGui::EndDisabled();
+            // Water's default Plane shape generates its own mesh, so it needs
+            // no MeshRenderer already on the object - Mirror has no shape of
+            // its own to generate and stays disabled without one.
+            if (ImGui::MenuItem("Water"))
+            {
+                object.addComponent<Water>();
+                app().markDirty();
+            }
+            ImGui::BeginDisabled(!object.getComponent<MeshRenderer>());
+            if (ImGui::MenuItem("Mirror"))
+            {
+                object.addComponent<Mirror>();
+                app().markDirty();
+            }
+            ImGui::EndDisabled();
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("Physics"))
@@ -3431,10 +3929,52 @@ void InspectorPanel::drawAddComponentSection(GameObject& object)
                     object.addComponent<Physics::RigidBody>();
                 app().markDirty();
             }
-            if (ImGui::MenuItem("Joint"))
+            if (ImGui::BeginMenu("Joint"))
             {
-                object.addComponent<Physics::HingeJoint>();
-                app().markDirty();
+                bool added = false;
+                if (ImGui::MenuItem("DistanceJoint"))
+                {
+                    object.addComponent<Physics::DistanceJoint>();
+                    added = true;
+                }
+                if (ImGui::MenuItem("FixedJoint"))
+                {
+                    object.addComponent<Physics::FixedJoint>();
+                    added = true;
+                }
+                if (ImGui::MenuItem("HingeJoint"))
+                {
+                    object.addComponent<Physics::HingeJoint>();
+                    added = true;
+                }
+                if (ImGui::MenuItem("SliderJoint"))
+                {
+                    object.addComponent<Physics::SliderJoint>();
+                    added = true;
+                }
+                if (ImGui::MenuItem("PistonJoint"))
+                {
+                    object.addComponent<Physics::PistonJoint>();
+                    added = true;
+                }
+                if (ImGui::MenuItem("UniversalJoint"))
+                {
+                    object.addComponent<Physics::UniversalJoint>();
+                    added = true;
+                }
+                if (ImGui::MenuItem("PointJoint"))
+                {
+                    object.addComponent<Physics::PointJoint>();
+                    added = true;
+                }
+                if (ImGui::MenuItem("WheelJoint"))
+                {
+                    object.addComponent<Physics::WheelJoint>();
+                    added = true;
+                }
+                if (added)
+                    app().markDirty();
+                ImGui::EndMenu();
             }
             if (ImGui::MenuItem("Ragdoll"))
             {
@@ -3454,6 +3994,29 @@ void InspectorPanel::drawAddComponentSection(GameObject& object)
                 object.addComponent<Fracture>();
                 app().markDirty();
             }
+            if (ImGui::MenuItem("Vehicle"))
+            {
+                app().recordUndo();
+                object.addComponent<Vehicle>();
+                app().markDirty();
+            }
+            if (ImGui::MenuItem("Motorcycle"))
+            {
+                app().recordUndo();
+                object.addComponent<Motorcycle>();
+                app().markDirty();
+            }
+            // Needs a Vehicle or Motorcycle sibling to read wheels from -
+            // disabled rather than hidden so it stays discoverable before one
+            // is added.
+            ImGui::BeginDisabled(!object.getComponent<Vehicle>() && !object.getComponent<Motorcycle>());
+            if (ImGui::MenuItem("SkidMarks"))
+            {
+                app().recordUndo();
+                object.addComponent<SkidMarks>();
+                app().markDirty();
+            }
+            ImGui::EndDisabled();
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu("AI"))
@@ -5049,6 +5612,40 @@ void InspectorPanel::drawRigidBodyComponent(GameObject& object, Physics::RigidBo
         ImGui::SetTooltip("Bounciness of a contact - 0 absorbs all of the closing velocity, 1 "
                          "reflects it back unchanged.");
 
+    f32 linearDamping = body.linearDamping();
+    f32 angularDamping = body.angularDamping();
+    bool dampingChanged = ImGui::DragFloat("Linear Damping", &linearDamping, 0.001f, 0.0f, 1.0f,
+                                          "%.4f");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Fraction of linear velocity kept per second, applied as "
+                         "pow(damping, dt) - 1 is no damping at all, and low values brake the "
+                         "body hard. A vehicle chassis wants this near 1.");
+    dampingChanged |= ImGui::DragFloat("Angular Damping", &angularDamping, 0.001f, 0.0f, 1.0f,
+                                      "%.4f");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("The same retention for angular velocity. Too low and a chassis fights "
+                         "every turn; too high and it never stops wobbling.");
+    if (dampingChanged)
+    {
+        app().recordUndo();
+        body.setDamping(glm::clamp(linearDamping, 0.0f, 1.0f),
+                        glm::clamp(angularDamping, 0.0f, 1.0f));
+        app().markDirty();
+    }
+
+    bool canSleep = body.canSleep();
+    if (ImGui::Checkbox("Can Sleep", &canSleep))
+    {
+        app().recordUndo();
+        body.setCanSleep(canSleep);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("A settled body stops being stepped by the solver until something wakes "
+                         "it. Turn this off for anything driven from outside the solver - a "
+                         "vehicle chassis, a motorcycle's lean controller - or it falls asleep "
+                         "under its own wheels and jitters awake again.");
+
     u32 collisionGroup = body.collisionGroup();
     if (ImGui::InputScalar("Collision Group", ImGuiDataType_U32, &collisionGroup, nullptr,
                            nullptr, "%08X", ImGuiInputTextFlags_CharsHexadecimal))
@@ -5085,56 +5682,6 @@ void InspectorPanel::drawRigidBodyComponent(GameObject& object, Physics::RigidBo
 void InspectorPanel::drawJointComponent(GameObject& object, Physics::Joint& joint)
 {
     ImGui::Indent(14.0f);
-
-    // Mouse is left out on purpose: it is the editor's own dragging tool,
-    // not something a scene is authored with.
-    static const char* kKindNames[] = {"Distance", "Fixed",  "Hinge", "Slider",
-                                       "Piston",   "Universal", "Point", "Wheel"};
-    int kindIndex = static_cast<int>(joint.kind());
-    if (ImGui::Combo("Kind", &kindIndex, kKindNames, IM_ARRAYSIZE(kKindNames)))
-    {
-        GameObject* connectedBody = joint.connectedBody();
-        const bool enabled = joint.enabled();
-        object.removeComponent<Physics::Joint>();
-        Physics::Joint* replacement = nullptr;
-        switch (static_cast<Physics::JointKind>(kindIndex))
-        {
-        case Physics::JointKind::Distance:
-            replacement = object.addComponent<Physics::DistanceJoint>();
-            break;
-        case Physics::JointKind::Fixed:
-            replacement = object.addComponent<Physics::FixedJoint>();
-            break;
-        case Physics::JointKind::Hinge:
-            replacement = object.addComponent<Physics::HingeJoint>();
-            break;
-        case Physics::JointKind::Slider:
-            replacement = object.addComponent<Physics::SliderJoint>();
-            break;
-        case Physics::JointKind::Piston:
-            replacement = object.addComponent<Physics::PistonJoint>();
-            break;
-        case Physics::JointKind::Universal:
-            replacement = object.addComponent<Physics::UniversalJoint>();
-            break;
-        case Physics::JointKind::Point:
-            replacement = object.addComponent<Physics::PointJoint>();
-            break;
-        case Physics::JointKind::Wheel:
-            replacement = object.addComponent<Physics::WheelJoint>();
-            break;
-        default:
-            break;
-        }
-        if (replacement)
-        {
-            replacement->setConnectedBody(connectedBody);
-            replacement->setEnabled(enabled);
-        }
-        app().markDirty();
-        ImGui::Unindent(14.0f);
-        return;
-    }
 
     bool clearedBody = false;
     GameObject* offeredBody = drawObjectReferenceSlot("Connected Body", &joint,
@@ -5511,17 +6058,28 @@ void InspectorPanel::drawZenBehaviourComponent(GameObject& object, ZenBehaviour&
 {
     ImGui::Indent(14.0f);
 
-    // Refresh the path field from the component whenever the selection
-    // switches to a different object - otherwise it would keep showing
-    // whichever object's path was last typed into it.
+    // One edit buffer per ZenBehaviour on the selected object: an object can
+    // carry several scripts, and a single shared buffer showed the last one
+    // drawn in every path field. Dropped when the selection moves on.
     if (mZenBehaviourObjectId != object.id())
     {
         mZenBehaviourObjectId = object.id();
-        std::snprintf(mZenScriptPathBuffer, sizeof(mZenScriptPathBuffer), "%s",
-                     behaviour.scriptPath().c_str());
+        mZenScriptPathEdits.clear();
+    }
+    ZenScriptPathEdit* edit = nullptr;
+    for (ZenScriptPathEdit& candidate : mZenScriptPathEdits)
+        if (candidate.componentId == behaviour.id())
+            edit = &candidate;
+    if (!edit)
+    {
+        mZenScriptPathEdits.push_back({behaviour.id(), behaviour.scriptPath()});
+        edit = &mZenScriptPathEdits.back();
     }
 
-    ImGui::InputText("Script", mZenScriptPathBuffer, sizeof(mZenScriptPathBuffer));
+    char pathBuffer[256];
+    std::snprintf(pathBuffer, sizeof(pathBuffer), "%s", edit->path.c_str());
+    if (ImGui::InputText("Script", pathBuffer, sizeof(pathBuffer)))
+        edit->path = pathBuffer;
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Path to a .py script, relative to the working directory or absolute. "
                          "Load compiles it and exposes this object as self.node.");
@@ -5532,7 +6090,7 @@ void InspectorPanel::drawZenBehaviourComponent(GameObject& object, ZenBehaviour&
             const std::string path(static_cast<const char*>(payload->Data), payload->DataSize);
             if (lowerExtension(path) == "py")
             {
-                std::snprintf(mZenScriptPathBuffer, sizeof(mZenScriptPathBuffer), "%s", path.c_str());
+                edit->path = path;
                 behaviour.loadFile(path);
                 app().markDirty();
             }
@@ -5547,6 +6105,7 @@ void InspectorPanel::drawZenBehaviourComponent(GameObject& object, ZenBehaviour&
     if (ImGui::Button("Browse..."))
     {
         mZenScriptDialogTarget = object.id();
+        mZenScriptDialogComponent = behaviour.id();
         const std::string& last = app().settings().lastOpenDirectory;
         mZenScriptDialog.Open(ImGuiFileDialog::Mode::OpenFile,
                               last.empty() ? app().assetBrowserRoot() : last);
@@ -5554,17 +6113,18 @@ void InspectorPanel::drawZenBehaviourComponent(GameObject& object, ZenBehaviour&
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Pick the .py script from disk instead of typing its path.");
 
-    if (mZenScriptDialogTarget == object.id() &&
+    if (mZenScriptDialogTarget == object.id() && mZenScriptDialogComponent == behaviour.id() &&
         mZenScriptDialog.Render(app().assetBrowserRoot(), app().assetBrowserRoot(),
                                 app().assetBrowserRoot()))
     {
         const ImGuiFileDialog::Result result = mZenScriptDialog.ConsumeResult();
         mZenScriptDialogTarget = 0;
+        mZenScriptDialogComponent = 0;
         if (result.accepted)
         {
             const std::string path = result.path.string();
             app().settings().lastOpenDirectory = result.path.parent_path().string();
-            std::snprintf(mZenScriptPathBuffer, sizeof(mZenScriptPathBuffer), "%s", path.c_str());
+            edit->path = path;
             // Picking a file is a load: a "Browse..." that left the object
             // still running the old script would be a trap.
             behaviour.loadFile(path);
@@ -5575,7 +6135,7 @@ void InspectorPanel::drawZenBehaviourComponent(GameObject& object, ZenBehaviour&
     ImGui::SameLine();
     if (ImGui::Button("Load"))
     {
-        behaviour.loadFile(mZenScriptPathBuffer);
+        behaviour.loadFile(edit->path);
         app().markDirty();
     }
     if (ImGui::IsItemHovered())
@@ -5617,7 +6177,8 @@ void InspectorPanel::drawZenBehaviourProperties(ZenBehaviour& behaviour)
             ImGui::TextDisabled("No properties: the script declares none.");
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("A literal assigned in the class body shows up here, one "
-                                 "row each:\n\n    class Rotate:\n        speed = 90.0\n"
+                                 "row each:\n\n    class Rotate(ScriptComponent):\n"
+                                 "        speed = 90.0\n"
                                  "        label = \"spin\"\n\nAssignments to self.<name> "
                                  "inside def __init__(self) count too. A name starting with "
                                  "_ is private and left out, and so is a field only ever "
@@ -5915,6 +6476,12 @@ void InspectorPanel::resetPrimitiveSettings(PrimitiveKind kind)
         mPrimitiveSettings.segmentsA = 16;
         mPrimitiveSettings.segmentsB = 24;
         break;
+    case PrimitiveKind::WallPlane:
+        mPrimitiveSettings.dimensions.x = 2.0f;
+        mPrimitiveSettings.dimensions.y = 2.0f;
+        mPrimitiveSettings.segmentsA = 16;
+        mPrimitiveSettings.segmentsB = 16;
+        break;
     case PrimitiveKind::Plane:
         mPrimitiveSettings.dimensions.x = 2.0f;
         mPrimitiveSettings.dimensions.y = 2.0f;
@@ -5944,12 +6511,13 @@ void InspectorPanel::resetPrimitiveSettings(PrimitiveKind kind)
 
 void InspectorPanel::drawMeshRenderer(GameObject& object, MeshRenderer& renderer)
 {
-    static const char* kPrimitiveNames[] = {"Cube", "Sphere",  "Plane", "Cylinder",
-                                            "Cone", "Capsule", "Torus", "Subdivided Cube"};
+    static const char* kPrimitiveNames[] = {"Cube",     "Sphere", "Plane",  "Wall Plane", "Cylinder",
+                                            "Cone",     "Capsule", "Torus", "Subdivided Cube"};
 
     AssetManager& assets = AssetManager::getSingleton();
     const MeshDesc& mesh = assets.meshDesc(renderer.mesh());
-    const bool isPrimitive = mesh.source >= MeshSource::Box && mesh.source <= MeshSource::Torus;
+    const bool isPrimitive = (mesh.source >= MeshSource::Box && mesh.source <= MeshSource::Torus) ||
+                             mesh.source == MeshSource::WallPlane;
 
     // Once a mesh is assigned - primitive or file - there is no
     // re-parametrize-in-place: delete and recreate the node to change
@@ -6021,6 +6589,17 @@ void InspectorPanel::drawMeshRenderer(GameObject& object, MeshRenderer& renderer
         ImGui::DragInt("Segments X", &mPrimitiveSettings.segmentsA, 0.2f, 1, 256);
         ImGui::DragInt("Segments Z", &mPrimitiveSettings.segmentsB, 0.2f, 1, 256);
         break;
+    case PrimitiveKind::WallPlane:
+        ImGui::DragFloat("Width", &mPrimitiveSettings.dimensions.x, 0.05f, 0.01f, 10000.0f);
+        ImGui::DragFloat("Height", &mPrimitiveSettings.dimensions.y, 0.05f, 0.01f, 10000.0f);
+        ImGui::DragFloat("UV Tiles", &mPrimitiveSettings.uvTiles, 0.1f, 0.01f, 10000.0f);
+        ImGui::DragInt("Segments X", &mPrimitiveSettings.segmentsA, 0.2f, 1, 256);
+        ImGui::DragInt("Segments Y", &mPrimitiveSettings.segmentsB, 0.2f, 1, 256);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Standing upright in the XY plane instead of flat in XZ - the top "
+                             "row sits at a real world height, so a SoftBody's TopRow/Anchors "
+                             "pin modes have something to grab without rotating the object.");
+        break;
     case PrimitiveKind::Cylinder:
     case PrimitiveKind::Cone:
         ImGui::DragFloat("Radius", &mPrimitiveSettings.dimensions.x, 0.05f, 0.01f, 10000.0f);
@@ -6067,6 +6646,12 @@ void InspectorPanel::drawMeshRenderer(GameObject& object, MeshRenderer& renderer
                 static_cast<u32>(mPrimitiveSettings.segmentsA),
                 static_cast<u32>(mPrimitiveSettings.segmentsB), mPrimitiveSettings.uvTiles);
             break;
+        case PrimitiveKind::WallPlane:
+            handle = assets.createWallPlane(
+                mPrimitiveSettings.dimensions.x, mPrimitiveSettings.dimensions.y,
+                static_cast<u32>(mPrimitiveSettings.segmentsA),
+                static_cast<u32>(mPrimitiveSettings.segmentsB), mPrimitiveSettings.uvTiles);
+            break;
         case PrimitiveKind::Cylinder:
             handle = assets.createCylinder(mPrimitiveSettings.dimensions.x,
                                            mPrimitiveSettings.dimensions.y,
@@ -6095,7 +6680,11 @@ void InspectorPanel::drawMeshRenderer(GameObject& object, MeshRenderer& renderer
         {
             renderer.setMesh(handle);
             if (!renderer.materialOverrides())
-                renderer.setMaterialOverride(0, defaultPrimitiveMaterial());
+            {
+                const bool twoSided = mPrimitiveKind == PrimitiveKind::Plane ||
+                                     mPrimitiveKind == PrimitiveKind::WallPlane;
+                renderer.setMaterialOverride(0, defaultPrimitiveMaterial(twoSided));
+            }
             app().scene().update(0.0f);
             app().scene().rebuildStaticIndex();
             app().scene().rebuildDynamicIndex();
@@ -6218,10 +6807,14 @@ void InspectorPanel::drawMeshMaterial(MeshRenderer& renderer)
                           "an object seeing itself in its own reflection, or to keep something "
                           "out of a mirror on purpose. Its shadow is unaffected.");
 
-    // Saving a .material sidecar is a Mesh Tools action (see "Save
-    // Materials..." there, next to Save As... for the mesh itself) - the
-    // Inspector shows/edits live state, it does not accumulate export
-    // buttons for every kind of file that state could turn into.
+    // Mesh Tools' "Save Materials..." (next to Save As... for the mesh
+    // itself) is still the only way to save to an arbitrary path or force a
+    // save with nothing changed. Leaving a material slot here - a different
+    // slot, a different object, or the selection clearing - saves its mesh's
+    // own sidecar automatically when track()/flush() (see
+    // EditorApplication::materialEditSession()) finds the slot's data
+    // actually changed, so day to day editing a material never needs its own
+    // export button.
     if (renderer.materialOverrideCount() > 0)
     {
         if (ImGui::Button("Reset Materials to File"))
@@ -6251,6 +6844,7 @@ void InspectorPanel::drawMeshMaterial(MeshRenderer& renderer)
         Material material =
             renderer.materialOverrideCount() > 0 ? renderer.materialOverrides()[0]
                                                  : defaultPrimitiveMaterial();
+        app().materialEditSession().track(ownerId, 0, material);
         if (MaterialEditor::drawFields(app(), material))
         {
             renderer.setMaterialOverride(0, material);
@@ -6381,6 +6975,9 @@ void InspectorPanel::drawMeshMaterial(MeshRenderer& renderer)
                                       "all of them (reimport via Assets to split instead)",
                                 sharedBy - 1);
 
+        if (open)
+            app().materialEditSession().track(ownerId, slot, material);
+
         if (open && MaterialEditor::drawFields(app(), material))
         {
             u32 targetSlot = slot;
@@ -6390,6 +6987,11 @@ void InspectorPanel::drawMeshMaterial(MeshRenderer& renderer)
                 mesh = AssetManager::getSingleton().getMesh(renderer.mesh());
                 targetSlot = mesh && i < mesh->submeshes.size() ? mesh->submeshes[i].materialSlot
                                                                 : slot;
+                // The split moved this edit onto a brand new slot - the
+                // snapshot track() armed above still holds what the shared
+                // slot looked like before this frame, only its address
+                // changes.
+                app().materialEditSession().retarget(ownerId, targetSlot);
             }
             renderer.setMaterialOverride(targetSlot, material);
             app().markDirty();
@@ -6612,8 +7214,15 @@ void InspectorPanel::drawNavMeshSurfaceComponent(GameObject& object, NavMeshSurf
 {
     ImGui::Indent(14.0f);
 
-    ImGui::TextWrapped("Bakes this object's mesh into the walkable surface AI navigates. The "
-                      "settings describe the agent the surface is built FOR.");
+    if (surface.sourceCount() == 0)
+        ImGui::TextWrapped("Bakes this object's own mesh into the walkable surface AI navigates. "
+                          "The settings describe the agent the surface is built FOR.");
+    else
+        ImGui::TextWrapped("Bakes the %u Source object(s) below into one walkable surface AI "
+                          "navigates - this object's own mesh is not included unless it is "
+                          "listed there too. The settings describe the agent the surface is "
+                          "built FOR.",
+                          surface.sourceCount());
 
     if (surface.built())
         ImGui::Text("Baked: %zu surface triangles, %.1f ms",
@@ -6642,6 +7251,68 @@ void InspectorPanel::drawNavMeshSurfaceComponent(GameObject& object, NavMeshSurf
     dirty |= ImGui::DragFloat("Max slope", &config.agentMaxSlope, 0.5f, 1.0f, 89.0f, "%.1f deg");
     if (dirty)
         app().markDirty();
+
+    ImGui::SeparatorText("Sources");
+    ImGui::TextWrapped("Empty means bake this object's own MeshRenderer, same as before this "
+                      "list existed. One or more entries here are baked instead, each through "
+                      "its OWN transform, and joined into a single surface - the usual way to "
+                      "combine a level's floor, ramps and platforms from separate objects.");
+
+    s32 removeSourceIndex = -1;
+    for (u32 i = 0; i < surface.sourceCount(); ++i)
+    {
+        ImGui::PushID(static_cast<int>(i));
+        const u64 sourceId = surface.sourceId(i);
+        GameObject* sourceObject = app().scene().findGameObject(sourceId);
+
+        bool clearedSource = false;
+        GameObject* offeredSource = drawObjectReferenceSlot(
+            "Source", reinterpret_cast<const u8*>(&surface) + i, sourceObject,
+            "(unresolved - object was deleted)", clearedSource);
+        if (!sourceObject)
+            ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f),
+                               "id %llu no longer resolves to an object",
+                               static_cast<unsigned long long>(sourceId));
+        ImGui::SameLine();
+        if (ImGui::SmallButton(ICON_MDI_DELETE))
+            removeSourceIndex = static_cast<s32>(i);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Remove this source from the list.");
+
+        if (offeredSource)
+        {
+            // Replaces by removing then re-adding - the edited entry moves
+            // to the end of the list, which doesn't matter since build()
+            // only unions the geometry, never orders by it.
+            app().recordUndo();
+            surface.removeSource(i);
+            surface.addSource(offeredSource);
+            app().markDirty();
+        }
+        if (clearedSource)
+            removeSourceIndex = static_cast<s32>(i);
+        ImGui::PopID();
+    }
+    if (removeSourceIndex >= 0)
+    {
+        app().recordUndo();
+        surface.removeSource(static_cast<u32>(removeSourceIndex));
+        app().markDirty();
+    }
+
+    bool clearedNewSource = false;
+    GameObject* newSource = drawObjectReferenceSlot(
+        "Add Source", reinterpret_cast<const u8*>(&surface) + surface.sourceCount(), nullptr,
+        "(drag or pick an object to add)", clearedNewSource);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Adds an object with a MeshRenderer as another source for this bake. "
+                         "Duplicates and objects already listed are ignored.");
+    if (newSource)
+    {
+        app().recordUndo();
+        surface.addSource(newSource);
+        app().markDirty();
+    }
 
     ImGui::SeparatorText("Bake");
     glm::vec3 groundSeed = surface.groundSeed();
@@ -7682,9 +8353,13 @@ void InspectorPanel::drawSoftBodyComponent(SoftBody& softBody)
     ImGui::Indent(14.0f);
 
     ImGui::TextWrapped("Drapes the owner's own MeshRenderer mesh with Position-Based-Dynamics "
-                      "cloth - a curtain, cape or tablecloth extracted to its own file (Mesh "
-                      "Tools' Extract to GameObject). Needs a file-backed mesh; a primitive or "
-                      "a mesh with no file has no CPU geometry to build particles from.");
+                      "cloth - a curtain, cape or tablecloth from a file (Mesh Tools' Extract "
+                      "to GameObject) or a primitive such as a Plane. Give a primitive enough "
+                      "segments: every vertex is a particle, and a 1x1 plane is two triangles. "
+                      "Rebuild reads the object's CURRENT position and rotation as the rest "
+                      "pose - move the object first, then Rebuild. Once built the cloth "
+                      "simulates in world space and does not follow the object any further, "
+                      "same as any physics body.");
 
     f32 totalMass = softBody.totalMass();
     if (ImGui::DragFloat("Total Mass", &totalMass, 0.05f, 0.001f, 1000.0f, "%.3f kg"))
@@ -7901,10 +8576,12 @@ void InspectorPanel::drawSoftBodyComponent(SoftBody& softBody)
         ImGui::SetTooltip("None: nothing held, the cloth falls freely. TopRow: every particle "
                          "within Pin Epsilon of the highest point - a curtain rod. Corners: the "
                          "four extreme XZ corners - a tablecloth. HeightThreshold: everything "
-                         "above Height Threshold. Anchors: children of this object named "
-                         "\"pin...\" each pin the nearest particle and pull it along every frame "
-                         "- a cloth hung between two markers that move. Needs Rebuild.");
-    if (softBody.pinMode() == SoftBody::PinMode::TopRow)
+                         "above Height Threshold. Anchors: the top row hung between the Left "
+                         "and Right objects below, laid out along the line joining them every "
+                         "frame - a cape between two shoulders, a curtain between two rail "
+                         "ends that move. Needs Rebuild.");
+    if (softBody.pinMode() == SoftBody::PinMode::TopRow ||
+        softBody.pinMode() == SoftBody::PinMode::Anchors)
     {
         f32 pinEpsilon = softBody.pinEpsilon();
         if (ImGui::DragFloat("Pin Epsilon", &pinEpsilon, 0.0001f, 0.0f, 1.0f, "%.5f"))
@@ -7926,6 +8603,34 @@ void InspectorPanel::drawSoftBodyComponent(SoftBody& softBody)
         }
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("World Y above which a particle is pinned. Needs Rebuild.");
+    }
+    if (softBody.pinMode() == SoftBody::PinMode::Anchors)
+    {
+        ImGui::TextWrapped("The two objects the top row hangs between. Any object works, still "
+                          "or moving; for a cape, two markers on the character's shoulders.");
+        bool clearedLeft = false;
+        GameObject* offeredLeft =
+            drawObjectReferenceSlot("Left Anchor", &softBody, softBody.leftAnchor(),
+                                    "(drag or pick the left object)", clearedLeft);
+        if (offeredLeft || clearedLeft)
+        {
+            app().recordUndo();
+            softBody.setLeftAnchor(offeredLeft);
+            app().markDirty();
+        }
+        bool clearedRight = false;
+        GameObject* offeredRight = drawObjectReferenceSlot(
+            "Right Anchor", reinterpret_cast<const u8*>(&softBody) + 1, softBody.rightAnchor(),
+            "(drag or pick the right object)", clearedRight);
+        if (offeredRight || clearedRight)
+        {
+            app().recordUndo();
+            softBody.setRightAnchor(offeredRight);
+            app().markDirty();
+        }
+        if (!softBody.leftAnchor() || !softBody.rightAnchor())
+            ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.3f, 1.0f),
+                               "Both anchors are needed, then Rebuild.");
     }
 
     bool simulateInEditor = softBody.simulateInEditor();
@@ -7953,8 +8658,9 @@ void InspectorPanel::drawSoftBodyComponent(SoftBody& softBody)
                          "there - use this to start the drape over, Rebuild to keep it going "
                          "with new settings.");
 
-    ImGui::TextDisabled(softBody.valid() ? "Valid" : "Invalid: no file-backed mesh on this "
-                                                    "object's MeshRenderer.");
+    ImGui::TextDisabled(softBody.valid() ? "Valid"
+                                         : "Invalid: this object's MeshRenderer has no mesh "
+                                           "that can be rebuilt on the CPU (file or primitive).");
     ImGui::Text("Particles: %u  Constraints: %u  Pinned: %u", softBody.particleCount(),
                softBody.constraintCount(), softBody.pinnedCount());
 
@@ -8093,6 +8799,775 @@ void InspectorPanel::drawTagAttachmentComponent(TagAttachment& attachment)
         ImGui::SetTooltip("Which named attachment point of the target's per-frame tag set this "
                          "object rides - re-evaluated every frame from the target's currently "
                          "blended pose.");
+
+    ImGui::Unindent(14.0f);
+}
+
+// Front left, front right, rear left, rear right, then repeating - the order
+// a car is wired in. A plain default-constructed WheelSetup would put every
+// wheel on the origin as a non-steering rear one, so four clicks produced
+// four wheels in the same spot and a car that could not turn.
+static Vehicle::WheelSetup defaultWheelSetup(u32 index)
+{
+    Vehicle::WheelSetup setup;
+    const bool front = (index % 4u) < 2u;
+    const bool left = (index % 2u) == 0u;
+    setup.connectionLocal = glm::vec3(left ? 0.8f : -0.8f, -0.2f, front ? 1.3f : -1.3f);
+    setup.isFrontWheel = front;
+    setup.steers = front;
+    setup.powered = !front;
+    setup.brakes = true;
+    return setup;
+}
+
+void InspectorPanel::drawVehicleComponent(GameObject& object, Vehicle& vehicle)
+{
+    ImGui::Indent(14.0f);
+
+    vehicle.ensureBuilt();
+
+    if (Physics::RigidBody* body = object.getComponent<Physics::RigidBody>())
+    {
+        if (body->bodyType() != Physics::BodyType::Dynamic)
+            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f),
+                               "The chassis RigidBody is not Dynamic - a vehicle needs a body free "
+                               "to fall and accelerate.");
+    }
+    else
+        ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f),
+                           "No RigidBody on this object - add one to give the vehicle a chassis to "
+                           "drive.");
+
+    ImGui::Text("Speed: %.1f km/h", vehicle.speedKmh());
+
+    f32 maxEngineForce = vehicle.maxEngineForce();
+    if (ImGui::DragFloat("Max Engine Force", &maxEngineForce, 10.0f, 0.0f, 20000.0f, "%.0f N"))
+    {
+        app().recordUndo();
+        vehicle.setMaxEngineForce(maxEngineForce);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Force at full Throttle, split across every wheel with Powered on. "
+                         "setThrottle(1) drives every powered wheel at this force.");
+
+    f32 maxBrakeForce = vehicle.maxBrakeForce();
+    if (ImGui::DragFloat("Max Brake Force", &maxBrakeForce, 10.0f, 0.0f, 20000.0f, "%.0f N"))
+    {
+        app().recordUndo();
+        vehicle.setMaxBrakeForce(maxBrakeForce);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Braking force at full Brake, applied to every wheel with Brakes on.");
+
+    f32 maxSteerAngleDegrees = glm::degrees(vehicle.maxSteerAngle());
+    if (ImGui::DragFloat("Max Steer Angle", &maxSteerAngleDegrees, 0.5f, 0.0f, 60.0f, "%.1f deg"))
+    {
+        app().recordUndo();
+        vehicle.setMaxSteerAngle(glm::radians(maxSteerAngleDegrees));
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Steering lock at full Steer, applied to every wheel with Steers on.");
+
+    f32 maxSpeedKmh = vehicle.maxSpeedKmh();
+    if (ImGui::DragFloat("Max Speed", &maxSpeedKmh, 1.0f, 0.0f, 500.0f, "%.0f km/h"))
+    {
+        app().recordUndo();
+        vehicle.setMaxSpeedKmh(maxSpeedKmh);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("0 = no limit. Above this speed, in whichever direction is already that "
+                         "fast, the engine stops pushing harder - it does not brake, so the car "
+                         "still coasts down naturally and can still throttle the other way.");
+
+    f32 autoThrottle = vehicle.autoThrottle();
+    if (ImGui::DragFloat("Auto Throttle", &autoThrottle, 0.01f, -1.0f, 1.0f))
+    {
+        app().recordUndo();
+        vehicle.setAutoThrottle(autoThrottle);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Applied by itself every step while Playing, with no script needed - 0 "
+                         "turns it off, negative reverses. A setThrottle() call still wins for the "
+                         "step it runs in.");
+
+    ImGui::Separator();
+    ImGui::Text("Wheels: %u", vehicle.wheelCount());
+
+    s32 removeIndex = -1;
+    s32 duplicateIndex = -1;
+    for (u32 i = 0; i < vehicle.wheelCount(); ++i)
+        drawVehicleWheel(vehicle, i, removeIndex, duplicateIndex);
+    if (removeIndex >= 0)
+    {
+        app().recordUndo();
+        vehicle.removeWheel(static_cast<u32>(removeIndex));
+        app().markDirty();
+    }
+    else if (duplicateIndex >= 0)
+    {
+        app().recordUndo();
+        // Mirrored on X: a wheel is authored one side at a time, and an exact
+        // copy would sit inside the one it came from.
+        Vehicle::WheelSetup copy = vehicle.wheelSetup(static_cast<u32>(duplicateIndex));
+        copy.connectionLocal.x = -copy.connectionLocal.x;
+        copy.visualObjectId = 0;
+        vehicle.addWheel(copy);
+        app().markDirty();
+    }
+
+    if (ImGui::Button(ICON_MDI_PLUS " Add Wheel", ImVec2(-FLT_MIN, 0.0f)))
+    {
+        app().recordUndo();
+        vehicle.addWheel(defaultWheelSetup(vehicle.wheelCount()));
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Appends a wheel laid out in the usual car order - front left, front "
+                         "right, rear left, rear right - so four clicks give a drivable set "
+                         "instead of four wheels stacked on the origin. Adjust Connection Local "
+                         "and the Visual Object below to match the actual chassis.");
+
+    if (ImGui::Button("Reset Suspension", ImVec2(-FLT_MIN, 0.0f)))
+        vehicle.resetSuspension();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Snaps every wheel's suspension back to rest length - clears whatever "
+                         "compression a hard landing or a stuck raycast left behind.");
+
+    ImGui::Unindent(14.0f);
+}
+
+void InspectorPanel::drawVehicleWheel(Vehicle& vehicle, u32 index, s32& removeIndex,
+                                     s32& duplicateIndex)
+{
+    Vehicle::WheelSetup& setup = vehicle.wheelSetup(index);
+
+    ImGui::PushID(static_cast<int>(index));
+    const std::string headerLabel = "Wheel " + std::to_string(index) +
+        (setup.isFrontWheel ? " (front)" : " (rear)");
+    // TreeNode, not CollapsingHeader: a header spans the whole line and eats
+    // the click meant for the delete button drawn on top of its right edge.
+    const bool open = ImGui::TreeNode(headerLabel.c_str());
+    ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - 46.0f);
+    if (ImGui::SmallButton(ICON_MDI_CONTENT_COPY))
+        duplicateIndex = static_cast<s32>(index);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Append a copy of this wheel, mirrored to the other side of the "
+                         "chassis - the usual way to build a pair.");
+    ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - 22.0f);
+    if (ImGui::SmallButton(ICON_MDI_DELETE))
+        removeIndex = static_cast<s32>(index);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Remove this wheel");
+    if (!open)
+    {
+        ImGui::PopID();
+        return;
+    }
+
+    ImGui::Indent(10.0f);
+    bool dirty = false;
+
+    dirty |= ImGui::DragFloat3("Connection Local", &setup.connectionLocal.x, 0.01f);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Where the suspension attaches to the chassis, in the object's own "
+                         "space - the corner of the chassis box this wheel hangs from.");
+    dirty |= ImGui::DragFloat3("Direction Local", &setup.directionLocal.x, 0.01f);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Suspension travel axis, in chassis space - (0,-1,0) for a wheel that "
+                         "compresses straight down.");
+    dirty |= ImGui::DragFloat3("Axle Local", &setup.axleLocal.x, 0.01f);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("The wheel's spin axis, in chassis space - (-1,0,0) for a wheel that "
+                         "spins around the chassis X axis.");
+    dirty |= ImGui::DragFloat("Rest Length", &setup.restLength, 0.005f, 0.0f, 5.0f, "%.3f m");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Suspension length with no load - the raycast's own length before any "
+                         "compression.");
+    dirty |= ImGui::DragFloat("Radius", &setup.radius, 0.005f, 0.01f, 2.0f, "%.3f m");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Wheel radius - added to Rest Length for the full suspension raycast, "
+                         "and what the viewport gizmo's circle is sized from.");
+
+    if (ImGui::Checkbox("Front Wheel", &setup.isFrontWheel))
+        dirty = true;
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Cosmetic/authoring flag only - RaycastVehicle treats every wheel the "
+                         "same regardless; steers/powered/brakes below are what actually matter.");
+    ImGui::SameLine();
+    if (ImGui::Checkbox("Steers", &setup.steers))
+        dirty = true;
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("This wheel turns with the Steer input, scaled by Max Steer Angle.");
+    ImGui::SameLine();
+    if (ImGui::Checkbox("Powered", &setup.powered))
+        dirty = true;
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Engine force reaches this wheel, scaled by Max Engine Force.");
+    ImGui::SameLine();
+    if (ImGui::Checkbox("Brakes", &setup.brakes))
+        dirty = true;
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Brake force reaches this wheel, scaled by Max Brake Force.");
+
+    bool clearedVisual = false;
+    Scene* scene = vehicle.owner() ? vehicle.owner()->scene() : nullptr;
+    GameObject* visualObject =
+        (scene && setup.visualObjectId != 0) ? scene->findGameObject(setup.visualObjectId) : nullptr;
+    GameObject* offeredVisual = drawObjectReferenceSlot(
+        "Visual Object", reinterpret_cast<const u8*>(&vehicle) + 2 + index, visualObject,
+        "(none - physics-only wheel)", clearedVisual);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("The child mesh this wheel drives every frame (position and rotation, "
+                         "from the raycast result) - leave empty for a merged mesh with no "
+                         "separate wheel objects.");
+    if (offeredVisual)
+    {
+        app().recordUndo();
+        setup.visualObjectId = offeredVisual->id();
+        app().markDirty();
+    }
+    if (clearedVisual)
+    {
+        app().recordUndo();
+        setup.visualObjectId = 0;
+        app().markDirty();
+    }
+
+    ImGui::Separator();
+    ImGui::TextDisabled("Suspension tuning");
+
+    dirty |= ImGui::DragFloat("Stiffness", &setup.stiffness, 0.05f, 0.0f, 100.0f);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Spring constant - higher resists compression harder and rides stiffer.");
+    dirty |= ImGui::DragFloat("Damping Compression", &setup.dampingCompression, 0.01f, 0.0f, 10.0f);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Damping while the spring is being compressed (hitting a bump).");
+    dirty |= ImGui::DragFloat("Damping Relaxation", &setup.dampingRelaxation, 0.01f, 0.0f, 10.0f);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Damping while the spring is extending back out (leaving a bump) - "
+                         "usually a bit higher than Damping Compression so the car does not "
+                         "bounce back up as hard as it went down.");
+    dirty |= ImGui::DragFloat("Friction Slip", &setup.frictionSlip, 0.05f, 0.0f, 50.0f);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Tire grip - higher resists sliding harder, both forward (traction) and "
+                         "sideways (cornering).");
+    dirty |= ImGui::DragFloat("Roll Influence", &setup.rollInfluence, 0.01f, 0.0f, 2.0f);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("How much this wheel's lateral force rolls the chassis. Low keeps a car "
+                         "planted through a fast corner; a motorcycle wants this near 1 so the "
+                         "roll moment is real at the contact height.");
+    dirty |= ImGui::DragFloat("Max Suspension Travel", &setup.maxSuspensionTravelCm, 1.0f, 0.0f,
+                              2000.0f, "%.0f cm");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Hard limit on how far the suspension can compress, in centimeters.");
+    dirty |= ImGui::DragFloat("Max Suspension Force", &setup.maxSuspensionForce, 50.0f, 0.0f,
+                              50000.0f, "%.0f N");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Hard cap on the spring force this wheel can push back with, regardless "
+                         "of how far it is compressed.");
+
+    if (dirty)
+    {
+        app().recordUndo();
+        vehicle.markDirty();
+        app().markDirty();
+    }
+
+    if (const Physics::RaycastVehicle* physics = vehicle.physics(); physics && index < physics->wheelCount())
+    {
+        const Physics::RaycastVehicle::Wheel& live = physics->wheel(index);
+        ImGui::Separator();
+        ImGui::TextDisabled("Live (while simulating)");
+        ImGui::Text("In Contact: %s", live.inContact ? "yes" : "no");
+        ImGui::Text("Suspension Length: %.3f m", live.suspensionLength);
+        ImGui::Text("Skid Info: %.3f", live.skidInfo);
+        ImGui::Text("Suspension Force: %.1f N", live.suspensionForce);
+    }
+
+    ImGui::Unindent(10.0f);
+    ImGui::TreePop();
+    ImGui::PopID();
+}
+
+void InspectorPanel::drawMotorcycleComponent(GameObject& object, Motorcycle& motorcycle)
+{
+    ImGui::Indent(14.0f);
+
+    motorcycle.ensureBuilt();
+
+    if (Physics::RigidBody* body = object.getComponent<Physics::RigidBody>())
+    {
+        if (body->bodyType() != Physics::BodyType::Dynamic)
+            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f),
+                               "The chassis RigidBody is not Dynamic - a motorcycle needs a body "
+                               "free to fall and accelerate.");
+
+        if (body->canSleep())
+        {
+            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f),
+                               "The chassis will fall asleep once it settles - a sleeping body is "
+                               "skipped by the solver entirely, so the lean controller stops "
+                               "righting it and the bike falls over.");
+            ImGui::SameLine();
+            if (ImGui::SmallButton(ICON_MDI_WRENCH " Disable Sleeping"))
+            {
+                app().recordUndo();
+                body->setCanSleep(false);
+                app().markDirty();
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Calls RigidBody::setCanSleep(false) on the chassis, same as "
+                                 "the reference bike fixture - the lean controller must run every "
+                                 "step the bike is upright, whether it is moving or not.");
+        }
+
+        if (body->angularDamping() < 0.9f)
+            ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.5f, 1.0f),
+                               "Angular Damping is low (%.2f) - a motorcycle wants it near 1.0, "
+                               "like the reference bike fixture, or the chassis oscillates "
+                               "instead of settling into its lean.",
+                               static_cast<double>(body->angularDamping()));
+    }
+    else
+        ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f),
+                           "No RigidBody on this object - add one to give the motorcycle a "
+                           "chassis to drive.");
+
+    ImGui::Text("Speed: %.1f km/h", motorcycle.speedKmh());
+    ImGui::Text("Lean Angle: %.1f deg", glm::degrees(motorcycle.currentLeanAngle()));
+
+    f32 maxEngineForce = motorcycle.maxEngineForce();
+    if (ImGui::DragFloat("Max Engine Force", &maxEngineForce, 10.0f, 0.0f, 20000.0f, "%.0f N"))
+    {
+        app().recordUndo();
+        motorcycle.setMaxEngineForce(maxEngineForce);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Force at full Throttle, applied to the rear wheel. setThrottle(1) "
+                         "drives the rear wheel at this force.");
+
+    f32 maxBrakeForce = motorcycle.maxBrakeForce();
+    if (ImGui::DragFloat("Max Brake Force", &maxBrakeForce, 10.0f, 0.0f, 20000.0f, "%.0f N"))
+    {
+        app().recordUndo();
+        motorcycle.setMaxBrakeForce(maxBrakeForce);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Braking force at full Brake, applied to both wheels.");
+
+    f32 maxSteerAngleDegrees = glm::degrees(motorcycle.maxSteerAngle());
+    if (ImGui::DragFloat("Max Steer Angle", &maxSteerAngleDegrees, 0.5f, 0.0f, 60.0f, "%.1f deg"))
+    {
+        app().recordUndo();
+        motorcycle.setMaxSteerAngle(glm::radians(maxSteerAngleDegrees));
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Steering lock at full Steer, before the lean controller's "
+                         "countersteer limit clamps it further at speed.");
+
+    f32 casterAngleDegrees = glm::degrees(motorcycle.casterAngle());
+    if (ImGui::DragFloat("Caster Angle", &casterAngleDegrees, 0.5f, 0.0f, 89.0f, "%.1f deg"))
+    {
+        app().recordUndo();
+        motorcycle.setCasterAngle(glm::radians(casterAngleDegrees));
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Angle between the steering axis and straight up, like a real bike's "
+                         "raked fork - feeds the countersteer geometry the lean controller "
+                         "solves every step.");
+
+    f32 maxSpeedKmh = motorcycle.maxSpeedKmh();
+    if (ImGui::DragFloat("Max Speed", &maxSpeedKmh, 1.0f, 0.0f, 500.0f, "%.0f km/h"))
+    {
+        app().recordUndo();
+        motorcycle.setMaxSpeedKmh(maxSpeedKmh);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("0 = no limit. Above this speed, in whichever direction is already that "
+                         "fast, the engine stops pushing harder - it does not brake, so the bike "
+                         "still coasts down naturally and can still throttle the other way.");
+
+    f32 autoThrottle = motorcycle.autoThrottle();
+    if (ImGui::DragFloat("Auto Throttle", &autoThrottle, 0.01f, -1.0f, 1.0f))
+    {
+        app().recordUndo();
+        motorcycle.setAutoThrottle(autoThrottle);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Applied by itself every step while Playing, with no script needed - 0 "
+                         "turns it off, negative reverses. A setThrottle() call still wins for the "
+                         "step it runs in.");
+
+    ImGui::Separator();
+    ImGui::TextDisabled("Lean controller");
+
+    bool leanEnabled = motorcycle.leanControllerEnabled();
+    if (ImGui::Checkbox("Lean Controller Enabled", &leanEnabled))
+    {
+        app().recordUndo();
+        motorcycle.setLeanControllerEnabled(leanEnabled);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Off lets the bike fall over like an inverted pendulum with nothing "
+                         "balancing it - a crash, a kickstand moment. Toggle off to see the raw "
+                         "RaycastVehicle underneath with no lean assist.");
+
+    f32 maxLeanAngleDegrees = glm::degrees(motorcycle.maxLeanAngle());
+    if (ImGui::DragFloat("Max Lean Angle", &maxLeanAngleDegrees, 0.5f, 0.0f, 89.0f, "%.1f deg"))
+    {
+        app().recordUndo();
+        motorcycle.setMaxLeanAngle(glm::radians(maxLeanAngleDegrees));
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Hard cap on lean either side of upright, and what the countersteer "
+                         "limit on Max Steer Angle is derived from at speed.");
+
+    f32 leanSpringConstant = motorcycle.leanSpringConstant();
+    if (ImGui::DragFloat("Lean Spring Constant", &leanSpringConstant, 10.0f, 0.0f, 50000.0f))
+    {
+        app().recordUndo();
+        motorcycle.setLeanSpringConstant(leanSpringConstant);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("How hard the angular impulse pulls the chassis toward its target "
+                         "lean each step - higher snaps upright faster but can overshoot.");
+
+    f32 leanSpringDamping = motorcycle.leanSpringDamping();
+    if (ImGui::DragFloat("Lean Spring Damping", &leanSpringDamping, 5.0f, 0.0f, 20000.0f))
+    {
+        app().recordUndo();
+        motorcycle.setLeanSpringDamping(leanSpringDamping);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Resists the chassis's own roll rate - higher settles the lean spring "
+                         "without oscillating.");
+
+    f32 leanSpringIntegrationCoefficient = motorcycle.leanSpringIntegrationCoefficient();
+    if (ImGui::DragFloat("Lean Spring Integration", &leanSpringIntegrationCoefficient, 1.0f, 0.0f,
+                        10000.0f))
+    {
+        app().recordUndo();
+        motorcycle.setLeanSpringIntegrationCoefficient(leanSpringIntegrationCoefficient);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Accumulates the lean error over time like the I term of a PID - "
+                         "corrects a steady-state lean the spring and damping alone settle "
+                         "short of.");
+
+    f32 leanSpringIntegrationDecay = motorcycle.leanSpringIntegrationCoefficientDecay();
+    if (ImGui::DragFloat("Lean Integration Decay", &leanSpringIntegrationDecay, 0.1f, 0.0f, 50.0f))
+    {
+        app().recordUndo();
+        motorcycle.setLeanSpringIntegrationCoefficientDecay(leanSpringIntegrationDecay);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("How fast the accumulated lean error bleeds off while a wheel is off "
+                         "the ground - keeps a jump from leaving a stale integral behind on "
+                         "landing.");
+
+    f32 leanSmoothingFactor = motorcycle.leanSmoothingFactor();
+    if (ImGui::SliderFloat("Lean Smoothing Factor", &leanSmoothingFactor, 0.0f, 1.0f))
+    {
+        app().recordUndo();
+        motorcycle.setLeanSmoothingFactor(leanSmoothingFactor);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Low-pass filter on the target lean direction read from the wheels' "
+                         "ground impulses - higher is smoother but slower to react.");
+
+    ImGui::Separator();
+    ImGui::Text("Wheels");
+
+    drawMotorcycleWheel(motorcycle, true);
+    drawMotorcycleWheel(motorcycle, false);
+
+    if (ImGui::Button("Reset Suspension", ImVec2(-FLT_MIN, 0.0f)))
+        motorcycle.resetSuspension();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Snaps both wheels' suspension back to rest length - clears whatever "
+                         "compression a hard landing or a stuck raycast left behind.");
+
+    ImGui::Unindent(14.0f);
+}
+
+void InspectorPanel::drawMotorcycleWheel(Motorcycle& motorcycle, bool front)
+{
+    Motorcycle::WheelSetup& setup = front ? motorcycle.frontWheel() : motorcycle.rearWheel();
+    const u32 index = front ? 0 : 1;
+
+    ImGui::PushID(front ? "front_wheel" : "rear_wheel");
+    const std::string headerLabel = front ? "Front Wheel (steers)" : "Rear Wheel (drives)";
+    const bool open = ImGui::CollapsingHeader(headerLabel.c_str());
+    if (!open)
+    {
+        ImGui::PopID();
+        return;
+    }
+
+    ImGui::Indent(10.0f);
+    bool dirty = false;
+
+    dirty |= ImGui::DragFloat3("Connection Local", &setup.connectionLocal.x, 0.01f);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Where the suspension attaches to the chassis, in the object's own "
+                         "space - the corner of the chassis box this wheel hangs from.");
+    dirty |= ImGui::DragFloat3("Direction Local", &setup.directionLocal.x, 0.01f);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Suspension travel axis, in chassis space - (0,-1,0) for a wheel that "
+                         "compresses straight down.");
+    dirty |= ImGui::DragFloat3("Axle Local", &setup.axleLocal.x, 0.01f);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("The wheel's spin axis, in chassis space - (-1,0,0) for a wheel that "
+                         "spins around the chassis X axis.");
+    dirty |= ImGui::DragFloat("Rest Length", &setup.restLength, 0.005f, 0.0f, 5.0f, "%.3f m");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Suspension length with no load - the raycast's own length before any "
+                         "compression.");
+    dirty |= ImGui::DragFloat("Radius", &setup.radius, 0.005f, 0.01f, 2.0f, "%.3f m");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Wheel radius - added to Rest Length for the full suspension raycast, "
+                         "and what the viewport gizmo's circle is sized from.");
+
+    bool clearedVisual = false;
+    Scene* scene = motorcycle.owner() ? motorcycle.owner()->scene() : nullptr;
+    GameObject* visualObject =
+        (scene && setup.visualObjectId != 0) ? scene->findGameObject(setup.visualObjectId) : nullptr;
+    GameObject* offeredVisual = drawObjectReferenceSlot(
+        "Visual Object", reinterpret_cast<const u8*>(&motorcycle) + 2 + index, visualObject,
+        "(none - physics-only wheel)", clearedVisual);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("The child mesh this wheel drives every frame (position and rotation, "
+                         "from the raycast result) - leave empty for a merged mesh with no "
+                         "separate wheel objects.");
+    if (offeredVisual)
+    {
+        app().recordUndo();
+        setup.visualObjectId = offeredVisual->id();
+        app().markDirty();
+    }
+    if (clearedVisual)
+    {
+        app().recordUndo();
+        setup.visualObjectId = 0;
+        app().markDirty();
+    }
+
+    ImGui::Separator();
+    ImGui::TextDisabled("Suspension tuning");
+
+    dirty |= ImGui::DragFloat("Stiffness", &setup.stiffness, 0.05f, 0.0f, 100.0f);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Spring constant - higher resists compression harder and rides stiffer.");
+    dirty |= ImGui::DragFloat("Damping Compression", &setup.dampingCompression, 0.01f, 0.0f, 10.0f);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Damping while the spring is being compressed (hitting a bump).");
+    dirty |= ImGui::DragFloat("Damping Relaxation", &setup.dampingRelaxation, 0.01f, 0.0f, 10.0f);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Damping while the spring is extending back out (leaving a bump) - "
+                         "usually a bit higher than Damping Compression so the bike does not "
+                         "bounce back up as hard as it went down.");
+    dirty |= ImGui::DragFloat("Friction Slip", &setup.frictionSlip, 0.05f, 0.0f, 50.0f);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Tire grip - higher resists sliding harder, both forward (traction) and "
+                         "sideways (cornering).");
+    dirty |= ImGui::DragFloat("Roll Influence", &setup.rollInfluence, 0.01f, 0.0f, 2.0f);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("How much this wheel's lateral force rolls the chassis. A motorcycle "
+                         "wants this near 1 so the roll moment is real at the contact height - "
+                         "the lean controller balances against exactly that torque.");
+    dirty |= ImGui::DragFloat("Max Suspension Travel", &setup.maxSuspensionTravelCm, 1.0f, 0.0f,
+                              2000.0f, "%.0f cm");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Hard limit on how far the suspension can compress, in centimeters.");
+    dirty |= ImGui::DragFloat("Max Suspension Force", &setup.maxSuspensionForce, 50.0f, 0.0f,
+                              50000.0f, "%.0f N");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Hard cap on the spring force this wheel can push back with, regardless "
+                         "of how far it is compressed.");
+
+    if (dirty)
+    {
+        app().recordUndo();
+        motorcycle.markDirty();
+        app().markDirty();
+    }
+
+    if (const Physics::RaycastVehicle* physics = motorcycle.physics();
+        physics && index < physics->wheelCount())
+    {
+        const Physics::RaycastVehicle::Wheel& live = physics->wheel(index);
+        ImGui::Separator();
+        ImGui::TextDisabled("Live (while simulating)");
+        ImGui::Text("In Contact: %s", live.inContact ? "yes" : "no");
+        ImGui::Text("Suspension Length: %.3f m", live.suspensionLength);
+        ImGui::Text("Skid Info: %.3f", live.skidInfo);
+        ImGui::Text("Suspension Force: %.1f N", live.suspensionForce);
+    }
+
+    ImGui::Unindent(10.0f);
+    ImGui::PopID();
+}
+
+void InspectorPanel::drawSkidMarksComponent(GameObject& object, SkidMarks& skidMarks)
+{
+    ImGui::Indent(14.0f);
+
+    Vehicle* vehicle = object.getComponent<Vehicle>();
+    Motorcycle* motorcycle = vehicle ? nullptr : object.getComponent<Motorcycle>();
+    const Physics::RaycastVehicle* physics =
+        vehicle ? vehicle->physics() : (motorcycle ? motorcycle->physics() : nullptr);
+
+    if (!vehicle && !motorcycle)
+        ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f),
+                           "No Vehicle or Motorcycle on this object - SkidMarks reads wheel "
+                           "contacts from one of those, and does nothing without it.");
+    else
+        ImGui::Text("Reading wheels from: %s", vehicle ? "Vehicle" : "Motorcycle");
+
+    f32 width = skidMarks.width();
+    if (ImGui::DragFloat("Width", &width, 0.005f, 0.01f, 1.0f, "%.3f m"))
+    {
+        app().recordUndo();
+        skidMarks.setWidth(width);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Mark width across the tire's contact patch, in meters - about a "
+                         "tire's own width is the usual starting point.");
+
+    f32 slipThreshold = skidMarks.slipThreshold();
+    if (ImGui::DragFloat("Slip Threshold", &slipThreshold, 0.01f, 0.0f, 1.0f))
+    {
+        app().recordUndo();
+        skidMarks.setSlipThreshold(slipThreshold);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Wheel::skidInfo has to fall under this to mark - 1.0 is full grip, "
+                         "lower means more slip, so a LOWER threshold needs a harder slide before "
+                         "it marks. 1.0 marks on any load at all; a typical drift needs somewhere "
+                         "around 0.6-0.9.");
+
+    f32 lifetime = skidMarks.lifetime();
+    if (ImGui::DragFloat("Lifetime", &lifetime, 0.1f, 0.0f, 120.0f, "%.1f s"))
+    {
+        app().recordUndo();
+        skidMarks.setLifetime(lifetime);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Seconds until a mark fades out and is dropped. 0 = never expires - "
+                         "marks then only leave through Max Points Per Wheel or Clear Marks.");
+
+    s32 maxPoints = static_cast<s32>(skidMarks.maxPointsPerWheel());
+    if (ImGui::DragInt("Max Points Per Wheel", &maxPoints, 1.0f, 2,
+                       static_cast<s32>(SkidMarks::MaxPointsPerWheel)))
+    {
+        app().recordUndo();
+        skidMarks.setMaxPointsPerWheel(static_cast<u32>(maxPoints));
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Caps how many mark segments one wheel keeps at once, oldest dropped "
+                         "first - bounds the trail's length in a long drift or a session that "
+                         "never stops sliding, whatever Lifetime is set to.");
+
+    f32 groundOffset = skidMarks.groundOffset();
+    if (ImGui::DragFloat("Ground Offset", &groundOffset, 0.001f, 0.0f, 0.2f, "%.3f m"))
+    {
+        app().recordUndo();
+        skidMarks.setGroundOffset(groundOffset);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Lift above the contact point, along the ground normal - too small "
+                         "z-fights with the ground mesh, too large floats the mark visibly "
+                         "above it.");
+
+    f32 minDistance = skidMarks.minDistance();
+    if (ImGui::DragFloat("Min Distance", &minDistance, 0.01f, 0.01f, 2.0f, "%.2f m"))
+    {
+        app().recordUndo();
+        skidMarks.setMinDistance(minDistance);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("A new segment needs the wheel to have moved at least this far since "
+                         "the last one - keeps a car sliding in place from piling up overlapping "
+                         "geometry every frame.");
+
+    Color color = skidMarks.color();
+    f32 rgb[3] = {color.red(), color.green(), color.blue()};
+    if (ImGui::ColorEdit3("Color", rgb))
+    {
+        app().recordUndo();
+        skidMarks.setColor(Color::fromRGBFloat(rgb[0], rgb[1], rgb[2]));
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Mark color - dark gray or black for asphalt rubber.");
+
+    f32 opacity = skidMarks.opacity();
+    if (ImGui::DragFloat("Opacity", &opacity, 0.01f, 0.0f, 1.0f))
+    {
+        app().recordUndo();
+        skidMarks.setOpacity(opacity);
+        app().markDirty();
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Overall mark strength, multiplied by the per-segment age fade - a "
+                         "fresh mark is this opaque, an old one fades toward transparent as it "
+                         "approaches Lifetime.");
+
+    ImGui::Separator();
+    ImGui::TextDisabled("Wheels");
+
+    const u32 wheelCount =
+        physics ? glm::min(physics->wheelCount(), SkidMarks::MaxWheels) : SkidMarks::MaxWheels;
+    for (u32 i = 0; i < wheelCount; ++i)
+    {
+        ImGui::PushID(static_cast<int>(i));
+        bool enabled = skidMarks.wheelEnabled(i);
+        const std::string label = "Wheel " + std::to_string(i);
+        if (ImGui::Checkbox(label.c_str(), &enabled))
+        {
+            app().recordUndo();
+            skidMarks.setWheelEnabled(i, enabled);
+            app().markDirty();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Marks from this wheel - off drops its trail immediately and stops "
+                             "adding to it, without touching the other wheels.");
+        if (physics && i < physics->wheelCount())
+        {
+            ImGui::SameLine();
+            ImGui::TextDisabled("skid %.2f", physics->wheel(i).skidInfo);
+        }
+        ImGui::PopID();
+    }
+
+    if (ImGui::Button(ICON_MDI_DELETE " Clear Marks", ImVec2(-FLT_MIN, 0.0f)))
+        skidMarks.clear();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Drops every mark on every wheel right away.");
 
     ImGui::Unindent(14.0f);
 }

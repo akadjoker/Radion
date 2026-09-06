@@ -24,6 +24,8 @@ add_library(radion_scene
     src/components/Grass.cpp
     src/components/Hair.cpp
     src/components/Ocean.cpp
+    src/components/Water.cpp
+    src/components/Mirror.cpp
     src/components/ParticleEffect.cpp
     src/components/ParticleEmitter.cpp
     src/components/ParticleEffectPool.cpp
@@ -43,6 +45,9 @@ add_library(radion_scene
     src/components/FractureComponent.cpp
     src/components/RagdollComponent.cpp
     src/components/SoftBodyComponent.cpp
+    src/components/VehicleComponent.cpp
+    src/components/MotorcycleComponent.cpp
+    src/components/SkidMarksComponent.cpp
     src/components/MorphRenderer.cpp
     src/components/TagAttachment.cpp
     src/components/Waypoints.cpp

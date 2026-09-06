@@ -206,12 +206,17 @@ void ForwardPass::bindFrameState(const FrameContext& frame)
     // its own batches, so the two never fight over them.
     gpu.updateBuffer(mMirrorCameraBuffer, 0, sizeof(glm::mat4), &frame.reflectionViewProj);
     gpu.bindUniform(BindingReflectionCamera, mMirrorCameraBuffer);
+    // Plane 0's, matching frame.reflectionViewProj just bound above -
+    // drawCategory() rebinds both together for a Mirror batch whose
+    // RenderInstance::reflectionIndex asks for a different plane, and resets
+    // back to this default here at the top of every frame's batches.
+    mBoundMirrorIndex = 0;
     const TextureHandle mirrorReflection =
         Assets().resolveRenderTarget(hashName(kReflectionTargetName));
     // Trilinear, not whatever the texture's own default is: HAS_MIRROR reads
-    // this with textureLod for Roughness-driven blur (mReflection.create()'s
-    // mips=true), and a sampler that ignores mip level would make Roughness
-    // do nothing.
+    // this with textureLod for Roughness-driven blur (Renderer's own
+    // reflection targets are all created with mips=true), and a sampler that
+    // ignores mip level would make Roughness do nothing.
     if (!mMirrorSampler.valid())
     {
         SamplerDesc mirrorSamplerDesc;
@@ -359,13 +364,18 @@ void ForwardPass::drawCategory(const FrameContext& frame, RenderCategory categor
         }
 
         // How far the run of identical draws reaches. The sort put these
-        // together; this is what turns them into one call.
+        // together; this is what turns them into one call. reflectionIndex is
+        // per-instance, not per-material (see RenderInstance's own doc) - two
+        // Mirror props sharing one material asset but reflecting different
+        // planes must not merge into one draw with only one of their binds,
+        // the same reason probe.cubemap already breaks a run here.
         usize end = i + 1;
         while (end < packets.size())
         {
             const RenderInstance& next = frame.list->instance(packets[end].instance);
             if (next.mesh != instance.mesh || next.submesh != instance.submesh ||
-                next.material != instance.material || next.probe.cubemap != instance.probe.cubemap)
+                next.material != instance.material || next.probe.cubemap != instance.probe.cubemap ||
+                next.reflectionIndex != instance.reflectionIndex)
                 break;
             ++end;
         }
@@ -387,6 +397,44 @@ void ForwardPass::drawCategory(const FrameContext& frame, RenderCategory categor
         {
             gpu.bindUniform(BindingMaterial, material.paramsBuffer);
             boundParams = material.paramsBuffer;
+        }
+
+        // A Mirror surface names its own reflection plane on the
+        // RenderInstance, not the Material - see RenderInstance::
+        // reflectionIndex for why: the field is written by Renderer::
+        // executeReflection() once it has decided this frame's plane list,
+        // long after the material itself was authored/serialized/imported,
+        // and a Material is shared across every instance drawing it while
+        // two Mirror props using the same one can reflect different planes.
+        // -1 (never assigned - this instance was culled by the apparent-size
+        // test, or the frame rendered no reflection at all) falls back to
+        // plane 0, the same texture a lone Mirror always read before this
+        // existed. Rebind only when this run actually wants a different
+        // plane, the same run-length trade the environment cube below makes -
+        // and reflectionIndex is now part of what defines a run at all, see
+        // the grouping loop above. Water/Ocean read
+        // frame.reflectionViewProjections directly in their own passes rather
+        // than through this binding, so this only ever matters for a
+        // HAS_MIRROR batch.
+        if (material.flags & MaterialMirror)
+        {
+            const u32 mirrorIndex =
+                instance.reflectionIndex >= 0 ? static_cast<u32>(instance.reflectionIndex) : 0u;
+            if (mirrorIndex != mBoundMirrorIndex)
+            {
+                const glm::mat4 mirrorViewProj =
+                    mirrorIndex < frame.reflectionPlaneCount
+                        ? frame.reflectionViewProjections[mirrorIndex]
+                        : glm::mat4(1.0f);
+                gpu.updateBuffer(mMirrorCameraBuffer, 0, sizeof(glm::mat4), &mirrorViewProj);
+                gpu.bindUniform(BindingReflectionCamera, mMirrorCameraBuffer);
+                const TextureHandle mirrorReflection = Assets().resolveRenderTarget(
+                    hashName(reflectionTargetName(mirrorIndex).c_str()));
+                gpu.bindTexture(BindingMirrorReflection,
+                                mirrorReflection.valid() ? mirrorReflection : mMirrorFallback,
+                                mMirrorSampler);
+                mBoundMirrorIndex = mirrorIndex;
+            }
         }
 
         {

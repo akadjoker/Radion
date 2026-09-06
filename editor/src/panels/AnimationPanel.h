@@ -20,8 +20,7 @@ public:
 private:
     void drawPlayback(Animator& animator);
     void drawPoseEditor(Animator& animator);
-    void drawBonesAndChains(Animator& animator, const Skeleton& skeleton,
-                            EditorApplication::AnimationPoseTarget& target);
+    void drawBones(const Skeleton& skeleton, EditorApplication::AnimationPoseTarget& target);
     void drawClipAuthoring(Animator& animator, const Skeleton& skeleton,
                            EditorApplication::AnimationPoseTarget& target);
 
@@ -40,13 +39,6 @@ private:
     // effect on playback itself.
     f32 mFps = 30.0f;
 
-    bool mHasClip = false;
-    AnimationClip mClip;
-    char mClipName[64] = "NewClip";
-    f32 mTime = 0.0f;
-
-    ImGuiFileDialog mSaveDialog;
-    bool mSavePending = false;
 };
 } // namespace Radion
 

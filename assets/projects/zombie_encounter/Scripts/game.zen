@@ -1,4 +1,4 @@
-class Game:
+class Game(ScriptComponent):
     zombie_prefab = "Scenes/zombie.rprefab"
     max_spawn_points = 32
     max_pickups = 32
@@ -81,10 +81,10 @@ class Game:
         self._spawn_zombies()
 
     def on_update(self, dt):
-        if Input.is_key_pressed(KEY_R):
+        if key_pressed(KEY_R):
             self._restart()
 
-        if Input.is_key_pressed(KEY_SPACE):
+        if key_pressed(KEY_SPACE):
             self._paused = not self._paused
             if self._paused:
                 print("Game: paused (log only - no scene-wide pause binding exists yet)")

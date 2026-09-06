@@ -2,6 +2,7 @@
  
 in vec2  vUV;
 in vec3  vNormal;
+in vec3  vUp;
 in vec3  vWorldPos;
 in float vAltura01;
 in vec3  vTint;
@@ -33,9 +34,10 @@ void main()
 
     // Blades are single quads seen from both sides; the back face carries the
     // front's normal and would shade black without this.
-    vec3 N = normalize(vNormal);
+    vec3 nQuad = normalize(vNormal);
     if (!gl_FrontFacing)
-        N = -N;
+        nQuad = -nQuad;
+    vec3 N = normalize(mix(nQuad, normalize(vUp), 0.6));
     vec3 L = normalize(-uLightDir);
     vec3 V = normalize(uViewPos - vWorldPos);
 

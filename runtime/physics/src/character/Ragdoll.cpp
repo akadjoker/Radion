@@ -21,42 +21,6 @@ namespace Radion::Physics
 namespace
 {
 
-// Tail match on a bone name, case-insensitive, only across a name-part
-// boundary (":"/"_" or the start of the string) - what makes an armature
-// prefix like "mixamorig:" (or none at all) not matter, without also
-// letting "LeftArm" match inside some other bone's "...LeftArmTwist".
-bool boneNameEndsWith(const std::string& name, const char* suffix)
-{
-    const usize suffixLength = std::strlen(suffix);
-    if (name.size() < suffixLength)
-        return false;
-    const usize offset = name.size() - suffixLength;
-    for (usize i = 0; i < suffixLength; ++i)
-        if (std::tolower(static_cast<unsigned char>(name[offset + i])) !=
-            std::tolower(static_cast<unsigned char>(suffix[i])))
-            return false;
-    return offset == 0 || name[offset - 1] == ':' || name[offset - 1] == '_';
-}
-
-s32 findBoneBySuffix(const Skeleton& skeleton, const char* suffix)
-{
-    for (u32 i = 0; i < skeleton.boneCount(); ++i)
-        if (boneNameEndsWith(skeleton.bone(i).name, suffix))
-            return static_cast<s32>(i);
-    return -1;
-}
-
-s32 findBoneAnyOf(const Skeleton& skeleton, std::initializer_list<const char*> suffixes)
-{
-    for (const char* suffix : suffixes)
-    {
-        const s32 bone = findBoneBySuffix(skeleton, suffix);
-        if (bone >= 0)
-            return bone;
-    }
-    return -1;
-}
-
 // Same composition Skeleton::evaluate() uses to turn a LocalPose into a
 // matrix - duplicated here rather than shared because it is three lines and
 // Skeleton keeps it private (IKSolver does the same thing for the same
@@ -303,22 +267,22 @@ bool Ragdoll::build(const Skeleton& skeleton)
     if (skeleton.empty())
         return false;
 
-    const s32 hips = findBoneBySuffix(skeleton, "Hips");
-    const s32 spine = findBoneAnyOf(skeleton, {"Spine2", "Spine1", "Spine", "Chest"});
-    const s32 neck = findBoneBySuffix(skeleton, "Neck");
-    const s32 head = findBoneBySuffix(skeleton, "Head");
-    const s32 leftArm = findBoneBySuffix(skeleton, "LeftArm");
-    const s32 leftForeArm = findBoneBySuffix(skeleton, "LeftForeArm");
-    const s32 leftHand = findBoneBySuffix(skeleton, "LeftHand");
-    const s32 rightArm = findBoneBySuffix(skeleton, "RightArm");
-    const s32 rightForeArm = findBoneBySuffix(skeleton, "RightForeArm");
-    const s32 rightHand = findBoneBySuffix(skeleton, "RightHand");
-    const s32 leftUpLeg = findBoneBySuffix(skeleton, "LeftUpLeg");
-    const s32 leftLeg = findBoneBySuffix(skeleton, "LeftLeg");
-    const s32 leftFoot = findBoneBySuffix(skeleton, "LeftFoot");
-    const s32 rightUpLeg = findBoneBySuffix(skeleton, "RightUpLeg");
-    const s32 rightLeg = findBoneBySuffix(skeleton, "RightLeg");
-    const s32 rightFoot = findBoneBySuffix(skeleton, "RightFoot");
+    const s32 hips = skeleton.humanoidBone(HumanoidBone::Hips);
+    const s32 spine = skeleton.humanoidBone(HumanoidBone::Spine);
+    const s32 neck = skeleton.humanoidBone(HumanoidBone::Neck);
+    const s32 head = skeleton.humanoidBone(HumanoidBone::Head);
+    const s32 leftArm = skeleton.humanoidBone(HumanoidBone::LeftUpperArm);
+    const s32 leftForeArm = skeleton.humanoidBone(HumanoidBone::LeftLowerArm);
+    const s32 leftHand = skeleton.humanoidBone(HumanoidBone::LeftHand);
+    const s32 rightArm = skeleton.humanoidBone(HumanoidBone::RightUpperArm);
+    const s32 rightForeArm = skeleton.humanoidBone(HumanoidBone::RightLowerArm);
+    const s32 rightHand = skeleton.humanoidBone(HumanoidBone::RightHand);
+    const s32 leftUpLeg = skeleton.humanoidBone(HumanoidBone::LeftUpperLeg);
+    const s32 leftLeg = skeleton.humanoidBone(HumanoidBone::LeftLowerLeg);
+    const s32 leftFoot = skeleton.humanoidBone(HumanoidBone::LeftFoot);
+    const s32 rightUpLeg = skeleton.humanoidBone(HumanoidBone::RightUpperLeg);
+    const s32 rightLeg = skeleton.humanoidBone(HumanoidBone::RightLowerLeg);
+    const s32 rightFoot = skeleton.humanoidBone(HumanoidBone::RightFoot);
 
     seedDefaultProfile(RagdollPart::Hips, ShapeKind::Box);
     setPartBone(part(RagdollPart::Hips).profile, skeleton, part(RagdollPart::Hips).boneIndex, hips);

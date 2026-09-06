@@ -13,22 +13,31 @@
 #include "CapsuleCollider.h"
 #include "CharacterController.h"
 #include "Component.h"
+#include "DebugDraw3D.h"
 #include "FractureComponent.h"
 #include "GameObject.h"
 #include "GPU.h"
+#include "Grass.h"
 #include "Light.h"
 #include "MeshCollider.h"
 #include "MeshRenderer.h"
 #include "MorphRenderer.h"
+#include "NavMeshSurface.h"
 #include "ParticleEffect.h"
 #include "PlaneCollider.h"
 #include "Prefab.h"
 #include "RagdollComponent.h"
+#include "Road.h"
 #include "Scene.h"
 #include "SceneSerializer.h"
 #include "ScriptCache.h"
 #include "SoftBodyComponent.h"
 #include "SphereCollider.h"
+#include "Terrain.h"
+#include "VehicleComponent.h"
+#include "MotorcycleComponent.h"
+#include "NavMesh.h"
+#include "PathPool.h"
 #include "ZenBehaviour.h"
 
 #include "zen/memory.h"
@@ -37,6 +46,8 @@
 #include "zen/value.h"
 #include "zen/vm.h"
 
+#include <cstdlib>
+#include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 
 namespace Radion
@@ -84,6 +95,25 @@ static glm::vec3 readVec3(zen::Value instance)
     return glm::vec3(static_cast<f32>(zen::to_number(inst->fields[0])),
                      static_cast<f32>(zen::to_number(inst->fields[1])),
                      static_cast<f32>(zen::to_number(inst->fields[2])));
+}
+
+// Cached the same way gVec3Class is - set once when "Color" is defined.
+static zen::ObjClass* gColorClass = nullptr;
+
+// baseColor/emissive are glm::vec4 (RGBA); Vec3 only carries xyz, so a
+// getter that returned one would silently drop alpha. Built only from C++
+// (get_base_color/get_emissive below), never constructed by a script.
+static zen::Value makeColor(zen::VM* vm, const glm::vec4& c)
+{
+    if (!gColorClass)
+        return zen::val_nil();
+    const zen::Value instance = vm->make_instance(gColorClass);
+    zen::ObjInstance* inst = zen::as_instance(instance);
+    inst->fields[0] = zen::val_float(c.r);
+    inst->fields[1] = zen::val_float(c.g);
+    inst->fields[2] = zen::val_float(c.b);
+    inst->fields[3] = zen::val_float(c.a);
+    return instance;
 }
 
 // Cached the same way gVec3Class is - set once when "MoveResult" is defined.
@@ -294,6 +324,21 @@ static SoftBody* selfSoftBody(zen::Value* args)
     return zen::zen_instance_data<SoftBody>(args[-1]);
 }
 
+static Grass* selfGrass(zen::Value* args)
+{
+    return zen::zen_instance_data<Grass>(args[-1]);
+}
+
+static Vehicle* selfVehicle(zen::Value* args)
+{
+    return zen::zen_instance_data<Vehicle>(args[-1]);
+}
+
+static Motorcycle* selfMotorcycle(zen::Value* args)
+{
+    return zen::zen_instance_data<Motorcycle>(args[-1]);
+}
+
 static MorphRenderer* selfMorphRenderer(zen::Value* args)
 {
     return zen::zen_instance_data<MorphRenderer>(args[-1]);
@@ -302,6 +347,16 @@ static MorphRenderer* selfMorphRenderer(zen::Value* args)
 static Fracture* selfFracture(zen::Value* args)
 {
     return zen::zen_instance_data<Fracture>(args[-1]);
+}
+
+static Road* selfRoad(zen::Value* args)
+{
+    return zen::zen_instance_data<Road>(args[-1]);
+}
+
+static NavMeshSurface* selfNavMeshSurface(zen::Value* args)
+{
+    return zen::zen_instance_data<NavMeshSurface>(args[-1]);
 }
 
 // What a script sees when it asks a joint what it is.
@@ -352,9 +407,196 @@ static AnimationLayer* selfAnimationLayer(zen::Value* args)
     Animator* animator = animatorForLayerHandle(args);
     if (!animator)
         return nullptr;
+    // Scripts run before the frame's Animator::update(), so a layer played in
+    // this same callback still holds only the clip's name - see
+    // Animator::resolvePendingClips().
+    animator->resolvePendingClips();
     zen::ObjInstance* inst = zen::as_instance(args[-1]);
     const u32 index = (u32)zen::to_integer(inst->fields[1]);
     return &animator->layer(index);
+}
+
+// Cached the same way gVec3Class is - set once when "Material" is defined.
+static zen::ObjClass* gMaterialClass = nullptr;
+
+// A Material handle never keeps a Material* directly: it lives inside
+// MeshRenderer::mMaterialOverrides, a std::vector that reallocates whenever
+// another slot gains its first override (setMaterialOverride/
+// ensureMaterialOverride), which would leave any pointer taken before that
+// dangling. The handle carries the owning GameObject's Scene+id (the same
+// by-id resolution a GameObject handle uses) and the slot index instead,
+// resolving the MeshRenderer and re-indexing the vector fresh on every call.
+static zen::Value makeMaterialHandle(zen::VM* vm, GameObject* object, u32 slot)
+{
+    if (!gMaterialClass || !object || !object->scene())
+        return zen::val_nil();
+    const zen::Value instance = vm->make_instance(gMaterialClass);
+    zen::ObjInstance* inst = zen::as_instance(instance);
+    inst->native_data = object->scene();
+    inst->fields[0] = zen::val_int((s64)object->id());
+    inst->fields[1] = zen::val_int((s64)slot);
+    return instance;
+}
+
+// Resolves a Material handle's owning MeshRenderer by id, at the moment of
+// the call - see makeMaterialHandle for why neither the MeshRenderer nor the
+// Material itself is ever cached on the handle.
+static MeshRenderer* meshRendererForMaterialHandle(zen::Value* args)
+{
+    zen::ObjInstance* inst = zen::as_instance(args[-1]);
+    Scene* scene = static_cast<Scene*>(inst->native_data);
+    GameObject* object = resolveGameObjectById(scene, (u64)zen::to_integer(inst->fields[0]));
+    return object ? object->getComponent<MeshRenderer>() : nullptr;
+}
+
+static u32 materialHandleSlot(zen::Value* args)
+{
+    zen::ObjInstance* inst = zen::as_instance(args[-1]);
+    return (u32)zen::to_integer(inst->fields[1]);
+}
+
+// Read-only resolution: nullptr once the owning object, its MeshRenderer or
+// the override slot itself no longer exists (clear_material_overrides() on
+// the renderer shrinks the vector out from under a handle taken before it).
+static const Material* selfMaterial(zen::Value* args)
+{
+    MeshRenderer* renderer = meshRendererForMaterialHandle(args);
+    if (!renderer)
+        return nullptr;
+    const u32 slot = materialHandleSlot(args);
+    return slot < renderer->materialOverrideCount() ? &renderer->materialOverrides()[slot]
+                                                     : nullptr;
+}
+
+// Every material setter follows the same three steps: make sure this slot has
+// its own override (ensureMaterialOverride() copies the mesh's shared
+// material into it the first time, so editing never touches other objects
+// sharing that mesh), take a value copy of it, mutate the field the caller
+// asked for, and write it back through setMaterialOverride() - which is what
+// actually raises paramsDirty and re-syncs the GPU buffer (MeshRenderer.cpp,
+// materialForOverride()). Returns false if the owning MeshRenderer no longer
+// resolves, the only failure a setter needs to report.
+static bool copyMaterialForEdit(zen::Value* args, Material& out, MeshRenderer*& renderer,
+                                u32& slot)
+{
+    renderer = meshRendererForMaterialHandle(args);
+    if (!renderer)
+        return false;
+    slot = materialHandleSlot(args);
+    renderer->ensureMaterialOverride(slot);
+    if (slot >= renderer->materialOverrideCount())
+        return false;
+    out = renderer->materialOverrides()[slot];
+    return true;
+}
+
+// Defined further down, next to the meshRendererSet*() primitive natives that
+// were its first callers.
+f32 argFloat(zen::Value* args, int nargs, int index, f32 fallback);
+
+static int materialGetBaseColor(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)nargs;
+    const Material* material = selfMaterial(args);
+    args[0] = makeColor(vm, material ? material->params.baseColor : glm::vec4(1.0f));
+    return 1;
+}
+
+static int materialSetBaseColor(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    MeshRenderer* renderer;
+    u32 slot;
+    Material material;
+    if (copyMaterialForEdit(args, material, renderer, slot) && nargs >= 4)
+    {
+        material.params.baseColor =
+            glm::vec4(argFloat(args, nargs, 0, 1.0f), argFloat(args, nargs, 1, 1.0f),
+                     argFloat(args, nargs, 2, 1.0f), argFloat(args, nargs, 3, 1.0f));
+        renderer->setMaterialOverride(slot, material);
+    }
+    return 0;
+}
+
+static int materialGetEmissive(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)nargs;
+    const Material* material = selfMaterial(args);
+    args[0] = makeColor(vm, material ? material->params.emissive : glm::vec4(0.0f));
+    return 1;
+}
+
+static int materialSetEmissive(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    MeshRenderer* renderer;
+    u32 slot;
+    Material material;
+    if (copyMaterialForEdit(args, material, renderer, slot) && nargs >= 4)
+    {
+        material.params.emissive =
+            glm::vec4(argFloat(args, nargs, 0, 0.0f), argFloat(args, nargs, 1, 0.0f),
+                     argFloat(args, nargs, 2, 0.0f), argFloat(args, nargs, 3, 0.0f));
+        renderer->setMaterialOverride(slot, material);
+    }
+    return 0;
+}
+
+// surface packs (roughness, metalness, alphaCut, normalScale) - Material.h,
+// MaterialParams::surface. There is no separate metallic/roughness struct.
+static int materialGetMetallic(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    const Material* material = selfMaterial(args);
+    args[0] = zen::val_float(material ? (f64)material->params.surface.y : 0.0);
+    return 1;
+}
+
+static int materialSetMetallic(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    MeshRenderer* renderer;
+    u32 slot;
+    Material material;
+    if (copyMaterialForEdit(args, material, renderer, slot) && nargs >= 1)
+    {
+        material.params.surface.y = (f32)zen::to_number(args[0]);
+        renderer->setMaterialOverride(slot, material);
+    }
+    return 0;
+}
+
+static int materialGetRoughness(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    const Material* material = selfMaterial(args);
+    args[0] = zen::val_float(material ? (f64)material->params.surface.x : 0.0);
+    return 1;
+}
+
+static int materialSetRoughness(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    MeshRenderer* renderer;
+    u32 slot;
+    Material material;
+    if (copyMaterialForEdit(args, material, renderer, slot) && nargs >= 1)
+    {
+        material.params.surface.x = (f32)zen::to_number(args[0]);
+        renderer->setMaterialOverride(slot, material);
+    }
+    return 0;
+}
+
+static int materialGetName(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)nargs;
+    const Material* material = selfMaterial(args);
+    const std::string& name = material ? material->name : std::string();
+    args[0] = zen::val_obj((zen::Obj*)vm->make_string(name.c_str(), (int)name.size()));
+    return 1;
 }
 
 static int vec3Init(zen::VM* vm, zen::Value* args, int nargs)
@@ -447,6 +689,26 @@ static int goSetName(zen::VM* vm, zen::Value* args, int nargs)
     return 0;
 }
 
+static int goGetTag(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)nargs;
+    GameObject* object = selfGameObject(args);
+    const std::string empty;
+    const std::string& tag = object ? object->tag() : empty;
+    args[0] = zen::val_obj((zen::Obj*)vm->make_string(tag.c_str(), (int)tag.size()));
+    return 1;
+}
+
+static int goSetTag(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (GameObject* object = selfGameObject(args))
+        if (nargs >= 1 && zen::is_string(args[0]))
+            object->setTag(
+                std::string(zen::safe_string_chars(args[0]), (usize)zen::safe_string_len(args[0])));
+    return 0;
+}
+
 static int goGetActive(zen::VM* vm, zen::Value* args, int nargs)
 {
     (void)vm;
@@ -479,6 +741,32 @@ static int goSetPosition(zen::VM* vm, zen::Value* args, int nargs)
     if (GameObject* object = selfGameObject(args))
         if (nargs >= 1 && isVec3Instance(args[0]))
             object->setPosition(readVec3(args[0]));
+    return 0;
+}
+
+// Scalar twin of get_position()/set_position(): three plain numbers in and
+// out, so an AI script reading or writing its own position every frame never
+// allocates a Vec3 instance - the same reasoning as PathPool's path_point().
+static int goGetPositionXyz(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    GameObject* object = selfGameObject(args);
+    const glm::vec3 position = object ? object->position() : glm::vec3(0.0f);
+    args[0] = zen::val_float(position.x);
+    args[1] = zen::val_float(position.y);
+    args[2] = zen::val_float(position.z);
+    return 3;
+}
+
+static int goSetPositionXyz(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (GameObject* object = selfGameObject(args))
+        if (nargs >= 3)
+            object->setPosition(glm::vec3(argFloat(args, nargs, 0, 0.0f),
+                                          argFloat(args, nargs, 1, 0.0f),
+                                          argFloat(args, nargs, 2, 0.0f)));
     return 0;
 }
 
@@ -515,6 +803,33 @@ static int goSetRotation(zen::VM* vm, zen::Value* args, int nargs)
     if (GameObject* object = selfGameObject(args))
         if (nargs >= 1 && isVec3Instance(args[0]))
             object->setRotationDegrees(readVec3(args[0]));
+    return 0;
+}
+
+// Scalar twin of get_rotation()/set_rotation() - local rotation as Euler
+// degrees (three components), matching what the Vec3 version above actually
+// carries; there is no quaternion here to widen this to four.
+static int goGetRotationXyz(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    GameObject* object = selfGameObject(args);
+    const glm::vec3 degrees =
+        object ? glm::degrees(glm::eulerAngles(object->rotation())) : glm::vec3(0.0f);
+    args[0] = zen::val_float(degrees.x);
+    args[1] = zen::val_float(degrees.y);
+    args[2] = zen::val_float(degrees.z);
+    return 3;
+}
+
+static int goSetRotationXyz(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (GameObject* object = selfGameObject(args))
+        if (nargs >= 3)
+            object->setRotationDegrees(glm::vec3(argFloat(args, nargs, 0, 0.0f),
+                                                 argFloat(args, nargs, 1, 0.0f),
+                                                 argFloat(args, nargs, 2, 0.0f)));
     return 0;
 }
 
@@ -644,6 +959,32 @@ static int goSetGlobalPosition(zen::VM* vm, zen::Value* args, int nargs)
     return 0;
 }
 
+// Scalar twin of get_global_position()/set_global_position() - the one an
+// NPC following a nav-mesh path calls every frame, so it is the one that
+// matters most for staying off the GC.
+static int goGetGlobalPositionXyz(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    GameObject* object = selfGameObject(args);
+    const glm::vec3 position = object ? object->globalPosition() : glm::vec3(0.0f);
+    args[0] = zen::val_float(position.x);
+    args[1] = zen::val_float(position.y);
+    args[2] = zen::val_float(position.z);
+    return 3;
+}
+
+static int goSetGlobalPositionXyz(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (GameObject* object = selfGameObject(args))
+        if (nargs >= 3)
+            object->setGlobalPosition(glm::vec3(argFloat(args, nargs, 0, 0.0f),
+                                                argFloat(args, nargs, 1, 0.0f),
+                                                argFloat(args, nargs, 2, 0.0f)));
+    return 0;
+}
+
 static int goGetGlobalRotation(zen::VM* vm, zen::Value* args, int nargs)
 {
     (void)nargs;
@@ -675,6 +1016,84 @@ static int goTranslate(zen::VM* vm, zen::Value* args, int nargs)
         if (nargs >= 1 && isVec3Instance(args[0]))
             object->translate(readVec3(args[0]));
     return 0;
+}
+
+// Scalar twin of translate() - same TransformSpace::Local default.
+static int goTranslateXyz(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (GameObject* object = selfGameObject(args))
+        if (nargs >= 3)
+            object->translate(glm::vec3(argFloat(args, nargs, 0, 0.0f),
+                                        argFloat(args, nargs, 1, 0.0f),
+                                        argFloat(args, nargs, 2, 0.0f)));
+    return 0;
+}
+
+// The object's own axes in world space. What a script needs to point a cone
+// of vision, decide which side something is on, or steer towards a target
+// without reimplementing the quaternion maths itself.
+static int goGetForward(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)nargs;
+    GameObject* object = selfGameObject(args);
+    args[0] = object ? makeVec3(vm, object->forward()) : zen::val_nil();
+    return 1;
+}
+
+// Scalar twin of get_forward() - a dead handle reads as the zero vector
+// rather than nil, since a scalar triple has nothing else to fall back to;
+// the same convention as every other _xyz getter below.
+static int goGetForwardXyz(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    GameObject* object = selfGameObject(args);
+    const glm::vec3 forward = object ? object->forward() : glm::vec3(0.0f);
+    args[0] = zen::val_float(forward.x);
+    args[1] = zen::val_float(forward.y);
+    args[2] = zen::val_float(forward.z);
+    return 3;
+}
+
+static int goGetRight(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)nargs;
+    GameObject* object = selfGameObject(args);
+    args[0] = object ? makeVec3(vm, object->right()) : zen::val_nil();
+    return 1;
+}
+
+static int goGetRightXyz(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    GameObject* object = selfGameObject(args);
+    const glm::vec3 right = object ? object->right() : glm::vec3(0.0f);
+    args[0] = zen::val_float(right.x);
+    args[1] = zen::val_float(right.y);
+    args[2] = zen::val_float(right.z);
+    return 3;
+}
+
+static int goGetUp(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)nargs;
+    GameObject* object = selfGameObject(args);
+    args[0] = object ? makeVec3(vm, object->up()) : zen::val_nil();
+    return 1;
+}
+
+static int goGetUpXyz(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    GameObject* object = selfGameObject(args);
+    const glm::vec3 up = object ? object->up() : glm::vec3(0.0f);
+    args[0] = zen::val_float(up.x);
+    args[1] = zen::val_float(up.y);
+    args[2] = zen::val_float(up.z);
+    return 3;
 }
 
 static int goMoveForward(zen::VM* vm, zen::Value* args, int nargs)
@@ -713,6 +1132,24 @@ static int goLookAt(zen::VM* vm, zen::Value* args, int nargs)
     const glm::vec3 up =
         (nargs >= 2 && isVec3Instance(args[1])) ? readVec3(args[1]) : glm::vec3(0, 1, 0);
     object->lookAt(readVec3(args[0]), up);
+    return 0;
+}
+
+// Scalar twin of look_at() - up is not optional here (unlike the Vec3
+// version), since there is no Vec3 instance whose absence could signal
+// "use the default"; a hot caller that wants the default just passes
+// (0, 1, 0) itself.
+static int goLookAtXyz(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    GameObject* object = selfGameObject(args);
+    if (!object || nargs < 6)
+        return 0;
+    const glm::vec3 target(argFloat(args, nargs, 0, 0.0f), argFloat(args, nargs, 1, 0.0f),
+                           argFloat(args, nargs, 2, 0.0f));
+    const glm::vec3 up(argFloat(args, nargs, 3, 0.0f), argFloat(args, nargs, 4, 1.0f),
+                       argFloat(args, nargs, 5, 0.0f));
+    object->lookAt(target, up);
     return 0;
 }
 
@@ -821,10 +1258,20 @@ const ScriptComponentBinding kScriptComponents[] = {
      &scriptAddComponent<Ragdoll>, &scriptRemoveComponent<Ragdoll>},
     {"SoftBody", ComponentType::SoftBody, &scriptGetComponent<SoftBody>,
      &scriptAddComponent<SoftBody>, &scriptRemoveComponent<SoftBody>},
+    {"Grass", ComponentType::Grass, &scriptGetComponent<Grass>, &scriptAddComponent<Grass>,
+     &scriptRemoveComponent<Grass>},
+    {"Vehicle", ComponentType::Vehicle, &scriptGetComponent<Vehicle>,
+     &scriptAddComponent<Vehicle>, &scriptRemoveComponent<Vehicle>},
+    {"Motorcycle", ComponentType::Motorcycle, &scriptGetComponent<Motorcycle>,
+     &scriptAddComponent<Motorcycle>, &scriptRemoveComponent<Motorcycle>},
     {"Fracture", ComponentType::Fracture, &scriptGetComponent<Fracture>,
      &scriptAddComponent<Fracture>, &scriptRemoveComponent<Fracture>},
     {"MorphRenderer", ComponentType::MorphRenderer, &scriptGetComponent<MorphRenderer>,
      &scriptAddComponent<MorphRenderer>, &scriptRemoveComponent<MorphRenderer>},
+    {"Road", ComponentType::Road, &scriptGetComponent<Road>, &scriptAddComponent<Road>,
+     &scriptRemoveComponent<Road>},
+    {"NavMeshSurface", ComponentType::NavMeshSurface, &scriptGetComponent<NavMeshSurface>,
+     &scriptAddComponent<NavMeshSurface>, &scriptRemoveComponent<NavMeshSurface>},
 };
 
 const ScriptComponentBinding* findScriptComponent(const char* name)
@@ -987,6 +1434,39 @@ static int sceneFind(zen::VM* vm, zen::Value* args, int nargs)
     }
     const std::string name(zen::safe_string_chars(args[0]), (usize)zen::safe_string_len(args[0]));
     args[0] = makeGameObjectValue(vm, scene, scene->findGameObject(name));
+    return 1;
+}
+
+static int sceneFindByTag(zen::VM* vm, zen::Value* args, int nargs)
+{
+    Scene* scene = selfScene(args);
+    if (!scene || nargs < 1 || !zen::is_string(args[0]))
+    {
+        args[0] = zen::val_nil();
+        return 1;
+    }
+    const std::string tag(zen::safe_string_chars(args[0]), (usize)zen::safe_string_len(args[0]));
+    args[0] = makeGameObjectValue(vm, scene, scene->findGameObjectByTag(tag));
+    return 1;
+}
+
+// find_component(Grass): the first component of that class anywhere in the
+// scene, for the things a level has one of. Same class-argument lowering as
+// node.get_component(Class).
+static int sceneFindComponent(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    Scene* scene = selfScene(args);
+    const ScriptComponentBinding* binding =
+        scene && ScriptCache::alive() ? findScriptComponent(requestedClassName(args, nargs)) : nullptr;
+    GameObject* object = binding ? scene->findGameObjectWithComponent(binding->type) : nullptr;
+    if (!object)
+    {
+        args[0] = zen::val_nil();
+        return 1;
+    }
+    ScriptCache& cache = ScriptCache::getSingleton();
+    args[0] = cache.instanceFor(cache.componentClass(binding->type), binding->get(*object));
     return 1;
 }
 
@@ -1164,6 +1644,315 @@ static int sceneInstantiate(zen::VM* vm, zen::Value* args, int nargs)
     SceneLoadResult result;
     args[0] = makeGameObjectValue(vm, scene, prefab.instantiate(*scene, parent, result));
     return 1;
+}
+
+// -------------------------------------------------------- NavMeshSurface
+
+static int navMeshSurfaceIsBuilt(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    NavMeshSurface* surface = selfNavMeshSurface(args);
+    args[0] = zen::val_bool(surface && surface->built());
+    return 1;
+}
+
+static int navMeshSurfaceBuild(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    NavMeshSurface* surface = selfNavMeshSurface(args);
+    args[0] = zen::val_bool(surface && surface->build());
+    return 1;
+}
+
+static int navMeshSurfaceNearestPoint(zen::VM* vm, zen::Value* args, int nargs)
+{
+    NavMeshSurface* surface = selfNavMeshSurface(args);
+    if (!surface || !surface->built() || nargs < 1 || !isVec3Instance(args[0]))
+    {
+        args[0] = zen::val_nil();
+        return 1;
+    }
+    glm::vec3 nearest;
+    if (!surface->navMesh().nearestPoint(readVec3(args[0]), nearest))
+    {
+        args[0] = zen::val_nil();
+        return 1;
+    }
+    args[0] = makeVec3(vm, nearest);
+    return 1;
+}
+
+// Scalar twin of nearest_point() - a Vec3 return can signal "no such point"
+// with nil, a scalar triple cannot, so every _xyz query on this surface that
+// can fail returns a leading success bool ahead of the three coordinates:
+// (false, 0, 0, 0) on a miss, (true, x, y, z) otherwise. Checking that bool
+// first is the whole cost of staying off the GC; find_path_xyz below keeps
+// its own -1 handle convention instead, since a handle was never nilable.
+static int navMeshSurfaceNearestPointXyz(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    NavMeshSurface* surface = selfNavMeshSurface(args);
+    glm::vec3 nearest(0.0f);
+    bool found = false;
+    if (surface && surface->built() && nargs >= 3)
+    {
+        const glm::vec3 query(argFloat(args, nargs, 0, 0.0f), argFloat(args, nargs, 1, 0.0f),
+                              argFloat(args, nargs, 2, 0.0f));
+        found = surface->navMesh().nearestPoint(query, nearest);
+    }
+    args[0] = zen::val_bool(found);
+    args[1] = zen::val_float(nearest.x);
+    args[2] = zen::val_float(nearest.y);
+    args[3] = zen::val_float(nearest.z);
+    return 4;
+}
+
+// findPath() snaps both ends onto the mesh itself (findNearestPoly with its
+// own searchExtents) so nearestPoint() does not need to run first here - but
+// findPath() still returns true for a partial route whose last point falls
+// short of `to` (NavMesh.h: "the goal unreachable but progress possible").
+// Reachability therefore checks where the path actually ends, not merely
+// whether findPath() succeeded.
+static bool navPathReachesGoal(const AI::NavMesh& navMesh, const glm::vec3& start,
+                               const glm::vec3& end, std::vector<glm::vec3>& outPath)
+{
+    if (!navMesh.findPath(start, end, outPath) || outPath.empty())
+        return false;
+    glm::vec3 goalOnMesh = end;
+    navMesh.nearestPoint(end, goalOnMesh);
+    return glm::distance(outPath.back(), goalOnMesh) <= 0.5f;
+}
+
+static int navMeshSurfaceIsReachable(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    NavMeshSurface* surface = selfNavMeshSurface(args);
+    if (!surface || !surface->built() || nargs < 2 || !isVec3Instance(args[0]) ||
+        !isVec3Instance(args[1]))
+    {
+        args[0] = zen::val_bool(false);
+        return 1;
+    }
+    std::vector<glm::vec3> path;
+    args[0] = zen::val_bool(
+        navPathReachesGoal(surface->navMesh(), readVec3(args[0]), readVec3(args[1]), path));
+    return 1;
+}
+
+// Scalar twin of is_reachable() - already boolean in, boolean out, so there
+// is no nil-vs-value ambiguity to resolve here; the only change is six loose
+// numbers instead of two Vec3 instances.
+static int navMeshSurfaceIsReachableXyz(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    NavMeshSurface* surface = selfNavMeshSurface(args);
+    bool reachable = false;
+    if (surface && surface->built() && nargs >= 6)
+    {
+        const glm::vec3 from(argFloat(args, nargs, 0, 0.0f), argFloat(args, nargs, 1, 0.0f),
+                             argFloat(args, nargs, 2, 0.0f));
+        const glm::vec3 to(argFloat(args, nargs, 3, 0.0f), argFloat(args, nargs, 4, 0.0f),
+                           argFloat(args, nargs, 5, 0.0f));
+        std::vector<glm::vec3> path;
+        reachable = navPathReachesGoal(surface->navMesh(), from, to, path);
+    }
+    args[0] = zen::val_bool(reachable);
+    return 1;
+}
+
+// Sum of consecutive corner distances, not the straight-line distance - what
+// lets a wandering NPC pick the closest goal by actual walking distance
+// instead of a line that might cut through a wall.
+static int navMeshSurfacePathLength(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    NavMeshSurface* surface = selfNavMeshSurface(args);
+    if (!surface || !surface->built() || nargs < 2 || !isVec3Instance(args[0]) ||
+        !isVec3Instance(args[1]))
+    {
+        args[0] = zen::val_float(-1.0);
+        return 1;
+    }
+    std::vector<glm::vec3> path;
+    if (!navPathReachesGoal(surface->navMesh(), readVec3(args[0]), readVec3(args[1]), path))
+    {
+        args[0] = zen::val_float(-1.0);
+        return 1;
+    }
+    f32 length = 0.0f;
+    for (usize i = 1; i < path.size(); ++i)
+        length += glm::distance(path[i - 1], path[i]);
+    args[0] = zen::val_float((f64)length);
+    return 1;
+}
+
+// Handle-based route query: the points are computed straight into the
+// PathPool slot behind the handle, never through a script-visible list, so
+// a crowd replanning every few hundred milliseconds costs zero GC objects
+// per query - see PathPool.h. path_point() below reads a point back as
+// three numbers rather than a Vec3 instance for the same reason.
+static int navMeshSurfaceFindPath(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    NavMeshSurface* surface = selfNavMeshSurface(args);
+    const bool validArgs = nargs >= 2 && isVec3Instance(args[0]) && isVec3Instance(args[1]);
+    if (!surface || !surface->built() || !validArgs)
+    {
+        args[0] = zen::val_int(-1);
+        return 1;
+    }
+
+    const glm::vec3 start = readVec3(args[0]);
+    const glm::vec3 end = readVec3(args[1]);
+
+    AI::PathPool& pool = AI::PathPool::getSingleton();
+    const u32 handle = pool.acquire();
+    if (!surface->navMesh().findPath(start, end, pool.points(handle)))
+    {
+        pool.release(handle);
+        args[0] = zen::val_int(-1);
+        return 1;
+    }
+
+    args[0] = zen::val_int(static_cast<s64>(handle));
+    return 1;
+}
+
+// Scalar twin of find_path() - the handle itself was never a Vec3, so the
+// only change from the Vec3 version is the two endpoints arriving as six
+// loose numbers instead of two instances; -1 on failure, same as find_path().
+static int navMeshSurfaceFindPathXyz(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    NavMeshSurface* surface = selfNavMeshSurface(args);
+    if (!surface || !surface->built() || nargs < 6)
+    {
+        args[0] = zen::val_int(-1);
+        return 1;
+    }
+
+    const glm::vec3 start(argFloat(args, nargs, 0, 0.0f), argFloat(args, nargs, 1, 0.0f),
+                          argFloat(args, nargs, 2, 0.0f));
+    const glm::vec3 end(argFloat(args, nargs, 3, 0.0f), argFloat(args, nargs, 4, 0.0f),
+                        argFloat(args, nargs, 5, 0.0f));
+
+    AI::PathPool& pool = AI::PathPool::getSingleton();
+    const u32 handle = pool.acquire();
+    if (!surface->navMesh().findPath(start, end, pool.points(handle)))
+    {
+        pool.release(handle);
+        args[0] = zen::val_int(-1);
+        return 1;
+    }
+
+    args[0] = zen::val_int(static_cast<s64>(handle));
+    return 1;
+}
+
+static int navMeshSurfacePathPointCount(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    const u32 handle = nargs >= 1 ? static_cast<u32>(zen::to_integer(args[0])) : AI::PathPool::InvalidHandle;
+    args[0] = zen::val_int(static_cast<s64>(AI::PathPool::getSingleton().pointCount(handle)));
+    return 1;
+}
+
+static int navMeshSurfacePathPoint(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    const u32 handle = nargs >= 1 ? static_cast<u32>(zen::to_integer(args[0])) : AI::PathPool::InvalidHandle;
+    const u32 index = nargs >= 2 ? static_cast<u32>(zen::to_integer(args[1])) : 0xFFFFFFFFu;
+
+    AI::PathPool& pool = AI::PathPool::getSingleton();
+    const std::vector<glm::vec3>& path = pool.points(handle);
+    const glm::vec3 point = index < path.size() ? path[index] : glm::vec3(0.0f);
+
+    args[0] = zen::val_float(point.x);
+    args[1] = zen::val_float(point.y);
+    args[2] = zen::val_float(point.z);
+    return 3;
+}
+
+static int navMeshSurfacePathRelease(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (nargs >= 1)
+        AI::PathPool::getSingleton().release(static_cast<u32>(zen::to_integer(args[0])));
+    return 0;
+}
+
+// Detour has no point-in-disc query of its own (DetourNavMeshQuery.h has
+// findNearestPoly, not a random-point-in-radius one) - this is the sampling
+// Recast's own demo (RecastDemo/Source/Sample_TileMesh.cpp,
+// getRandomPointInCircle) uses too: pick a uniform point in the disc, snap
+// it with nearestPoint(), and give up after a handful of misses rather than
+// spinning forever over a mostly-solid area. std::rand() matches how the
+// rest of runtime/ai already rolls its randomness (AIInternal.h, Behavior.cpp).
+static constexpr int kNavRandomPointAttempts = 8;
+
+// Shared by random_point() and random_point_xyz() below - the sampling loop
+// itself does not touch script values either way.
+static bool navMeshSampleRandomPoint(const AI::NavMesh& navMesh, const glm::vec3& centre,
+                                     f32 radius, glm::vec3& outPoint)
+{
+    for (int attempt = 0; attempt < kNavRandomPointAttempts; ++attempt)
+    {
+        const f32 angle = (static_cast<f32>(std::rand()) / static_cast<f32>(RAND_MAX)) *
+            6.2831853f;
+        const f32 distance = std::sqrt(static_cast<f32>(std::rand()) / static_cast<f32>(RAND_MAX)) *
+            radius;
+        const glm::vec3 candidate =
+            centre + glm::vec3(std::cos(angle) * distance, 0.0f, std::sin(angle) * distance);
+
+        if (navMesh.nearestPoint(candidate, outPoint))
+            return true;
+    }
+    return false;
+}
+
+static int navMeshSurfaceRandomPoint(zen::VM* vm, zen::Value* args, int nargs)
+{
+    NavMeshSurface* surface = selfNavMeshSurface(args);
+    if (!surface || !surface->built() || nargs < 2 || !isVec3Instance(args[0]))
+    {
+        args[0] = zen::val_nil();
+        return 1;
+    }
+    const glm::vec3 centre = readVec3(args[0]);
+    const f32 radius = (f32)zen::to_number(args[1]);
+
+    glm::vec3 onMesh;
+    if (!navMeshSampleRandomPoint(surface->navMesh(), centre, radius, onMesh))
+    {
+        args[0] = zen::val_nil();
+        return 1;
+    }
+    args[0] = makeVec3(vm, onMesh);
+    return 1;
+}
+
+// Scalar twin of random_point() - same (success, x, y, z) convention as
+// nearest_point_xyz above.
+static int navMeshSurfaceRandomPointXyz(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    NavMeshSurface* surface = selfNavMeshSurface(args);
+    glm::vec3 onMesh(0.0f);
+    bool found = false;
+    if (surface && surface->built() && nargs >= 4)
+    {
+        const glm::vec3 centre(argFloat(args, nargs, 0, 0.0f), argFloat(args, nargs, 1, 0.0f),
+                               argFloat(args, nargs, 2, 0.0f));
+        const f32 radius = argFloat(args, nargs, 3, 0.0f);
+        found = navMeshSampleRandomPoint(surface->navMesh(), centre, radius, onMesh);
+    }
+    args[0] = zen::val_bool(found);
+    args[1] = zen::val_float(onMesh.x);
+    args[2] = zen::val_float(onMesh.y);
+    args[3] = zen::val_float(onMesh.z);
+    return 4;
 }
 
 // AnimationLayer.play(clip, mode, blend_time) - mode and blend_time are
@@ -1700,6 +2489,31 @@ static int agentGetGoal(zen::VM* vm, zen::Value* args, int nargs)
     return 1;
 }
 
+// Scalar twin of set_goal()/get_goal() - a wanderer or path-follower driving
+// its own agent every frame never has to build a Vec3 just to hand it back
+// out again on the next call.
+static int agentSetGoalXyz(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Agent* agent = selfAgent(args))
+        if (nargs >= 3)
+            agent->setGoal(glm::vec3(argFloat(args, nargs, 0, 0.0f), argFloat(args, nargs, 1, 0.0f),
+                                     argFloat(args, nargs, 2, 0.0f)));
+    return 0;
+}
+
+static int agentGetGoalXyz(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Agent* agent = selfAgent(args);
+    const glm::vec3 goal = agent ? agent->goal() : glm::vec3(0.0f);
+    args[0] = zen::val_float(goal.x);
+    args[1] = zen::val_float(goal.y);
+    args[2] = zen::val_float(goal.z);
+    return 3;
+}
+
 static int agentGoalReached(zen::VM* vm, zen::Value* args, int nargs)
 {
     (void)vm;
@@ -2226,8 +3040,11 @@ static int ragdollIsValid(zen::VM* vm, zen::Value* args, int nargs)
 {
     (void)vm;
     (void)nargs;
+    // ensureBuilt(), not valid(): the skeleton is only turned into bodies on
+    // the first activate(), which on_start runs before. valid() there answered
+    // "no" on a ragdoll that was configured correctly.
     Ragdoll* ragdoll = selfRagdoll(args);
-    args[0] = zen::val_bool(ragdoll && ragdoll->valid());
+    args[0] = zen::val_bool(ragdoll && ragdoll->ensureBuilt());
     return 1;
 }
 
@@ -2250,6 +3067,19 @@ static int ragdollSetCollisionMask(zen::VM* vm, zen::Value* args, int nargs)
 }
 
 // ---------------------------------------------------------------- SoftBody
+
+// SceneSerializer.cpp keeps the same table, but inside its own anonymous
+// namespace - not reachable from here, so a script's set_pin_mode() gets its
+// own copy of the same five names rather than a shared declaration.
+static bool softBodyPinModeFromScriptName(const std::string& name, SoftBody::PinMode& out)
+{
+    if (name == "None") { out = SoftBody::PinMode::None; return true; }
+    if (name == "TopRow") { out = SoftBody::PinMode::TopRow; return true; }
+    if (name == "Corners") { out = SoftBody::PinMode::Corners; return true; }
+    if (name == "HeightThreshold") { out = SoftBody::PinMode::HeightThreshold; return true; }
+    if (name == "Anchors") { out = SoftBody::PinMode::Anchors; return true; }
+    return false;
+}
 
 static int softBodySetWind(zen::VM* vm, zen::Value* args, int nargs)
 {
@@ -2281,8 +3111,15 @@ static int softBodyRebuild(zen::VM* vm, zen::Value* args, int nargs)
 {
     (void)vm;
     (void)nargs;
+    // rebuild() reads the rest mesh, which only ensureBuilt() ever captures -
+    // called straight from a script before the component's own first update it
+    // found no mesh and failed silently. ensureBuilt() ends in a rebuild() of
+    // its own, so this only rebuilds again once the mesh is already there.
     SoftBody* softBody = selfSoftBody(args);
-    args[0] = zen::val_bool(softBody && softBody->rebuild());
+    bool rebuilt = false;
+    if (softBody)
+        rebuilt = softBody->valid() ? softBody->rebuild() : softBody->ensureBuilt();
+    args[0] = zen::val_bool(rebuilt);
     return 1;
 }
 
@@ -2300,6 +3137,8 @@ static int softBodyGetParticleCount(zen::VM* vm, zen::Value* args, int nargs)
     (void)vm;
     (void)nargs;
     SoftBody* softBody = selfSoftBody(args);
+    if (softBody)
+        softBody->ensureBuilt();
     args[0] = zen::val_int(softBody ? (s64)softBody->particleCount() : 0);
     return 1;
 }
@@ -2377,6 +3216,310 @@ static int softBodyGetCurrentVolume(zen::VM* vm, zen::Value* args, int nargs)
     SoftBody* softBody = selfSoftBody(args);
     args[0] = zen::val_float(softBody ? static_cast<f64>(softBody->currentVolume()) : 0.0);
     return 1;
+}
+
+static int softBodySetPinMode(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    SoftBody* softBody = selfSoftBody(args);
+    if (softBody && nargs >= 1 && zen::is_string(args[0]))
+    {
+        const std::string name(zen::safe_string_chars(args[0]), (usize)zen::safe_string_len(args[0]));
+        SoftBody::PinMode mode = softBody->pinMode();
+        if (softBodyPinModeFromScriptName(name, mode))
+            softBody->setPinMode(mode);
+    }
+    return 0;
+}
+
+static int softBodySetLeftAnchor(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (SoftBody* softBody = selfSoftBody(args))
+        if (nargs >= 1)
+            softBody->setLeftAnchor(readGameObject(args[0]));
+    return 0;
+}
+
+static int softBodySetRightAnchor(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (SoftBody* softBody = selfSoftBody(args))
+        if (nargs >= 1)
+            softBody->setRightAnchor(readGameObject(args[0]));
+    return 0;
+}
+
+static int softBodyGetLeftAnchor(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)nargs;
+    SoftBody* softBody = selfSoftBody(args);
+    Scene* scene = softBody && softBody->owner() ? softBody->owner()->scene() : nullptr;
+    args[0] = scene ? makeGameObjectValue(vm, scene, softBody->leftAnchor()) : zen::val_nil();
+    return 1;
+}
+
+static int softBodyGetRightAnchor(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)nargs;
+    SoftBody* softBody = selfSoftBody(args);
+    Scene* scene = softBody && softBody->owner() ? softBody->owner()->scene() : nullptr;
+    args[0] = scene ? makeGameObjectValue(vm, scene, softBody->rightAnchor()) : zen::val_nil();
+    return 1;
+}
+
+// ------------------------------------------------------------------- Grass
+
+static int grassAddInfluencer(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    Grass* grass = selfGrass(args);
+    bool added = false;
+    if (grass && nargs >= 3 && isVec3Instance(args[0]))
+        added = grass->addInfluencer(readVec3(args[0]), (f32)zen::to_number(args[1]),
+                                     (f32)zen::to_number(args[2]));
+    args[0] = zen::val_bool(added);
+    return 1;
+}
+
+static int grassAddInfluencerXyz(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    Grass* grass = selfGrass(args);
+    bool added = false;
+    if (grass && nargs >= 5)
+    {
+        const glm::vec3 centre((f32)zen::to_number(args[0]), (f32)zen::to_number(args[1]),
+                               (f32)zen::to_number(args[2]));
+        added = grass->addInfluencer(centre, (f32)zen::to_number(args[3]),
+                                     (f32)zen::to_number(args[4]));
+    }
+    args[0] = zen::val_bool(added);
+    return 1;
+}
+
+static int grassClearInfluencers(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    if (Grass* grass = selfGrass(args))
+        grass->clearInfluencers();
+    return 0;
+}
+
+static int grassGetInfluencerCount(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Grass* grass = selfGrass(args);
+    args[0] = zen::val_int(grass ? (s64)grass->influencerCount() : 0);
+    return 1;
+}
+
+static int grassSetWind(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Grass* grass = selfGrass(args))
+        if (nargs >= 1)
+            grass->setWind((f32)zen::to_number(args[0]));
+    return 0;
+}
+
+static int grassGetWind(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Grass* grass = selfGrass(args);
+    args[0] = zen::val_float(grass ? static_cast<f64>(grass->wind()) : 0.0);
+    return 1;
+}
+
+static int grassSetHeight(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Grass* grass = selfGrass(args))
+        if (nargs >= 1)
+            grass->setHeight((f32)zen::to_number(args[0]));
+    return 0;
+}
+
+static int grassGetHeight(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Grass* grass = selfGrass(args);
+    args[0] = zen::val_float(grass ? static_cast<f64>(grass->height()) : 0.0);
+    return 1;
+}
+
+static int grassSetStiffness(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Grass* grass = selfGrass(args))
+        if (nargs >= 1)
+            grass->setStiffness((f32)zen::to_number(args[0]));
+    return 0;
+}
+
+static int grassGetStiffness(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Grass* grass = selfGrass(args);
+    args[0] = zen::val_float(grass ? static_cast<f64>(grass->stiffness()) : 0.0);
+    return 1;
+}
+
+static int grassSetDrag(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Grass* grass = selfGrass(args))
+        if (nargs >= 1)
+            grass->setDrag((f32)zen::to_number(args[0]));
+    return 0;
+}
+
+static int grassGetDrag(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Grass* grass = selfGrass(args);
+    args[0] = zen::val_float(grass ? static_cast<f64>(grass->drag()) : 0.0);
+    return 1;
+}
+
+static int grassGetCount(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Grass* grass = selfGrass(args);
+    args[0] = zen::val_int(grass ? (s64)grass->count() : 0);
+    return 1;
+}
+
+// ----------------------------------------------------------------- Vehicle
+
+static int vehicleSetThrottle(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Vehicle* vehicle = selfVehicle(args))
+        if (nargs >= 1)
+            vehicle->setThrottle((f32)zen::to_number(args[0]));
+    return 0;
+}
+
+static int vehicleSetBrake(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Vehicle* vehicle = selfVehicle(args))
+        if (nargs >= 1)
+            vehicle->setBrake((f32)zen::to_number(args[0]));
+    return 0;
+}
+
+static int vehicleSetSteer(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Vehicle* vehicle = selfVehicle(args))
+        if (nargs >= 1)
+            vehicle->setSteer((f32)zen::to_number(args[0]));
+    return 0;
+}
+
+static int vehicleGetSpeedKmh(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Vehicle* vehicle = selfVehicle(args);
+    args[0] = zen::val_float(vehicle ? static_cast<f64>(vehicle->speedKmh()) : 0.0);
+    return 1;
+}
+
+static int vehicleIsValid(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    // ensureBuilt(), not valid(): the wrapped RaycastVehicle is built lazily
+    // on the first physics step, and on_start runs before that one. Asking
+    // valid() there answered "no" on a perfectly good car and sent every
+    // script down its own error path.
+    Vehicle* vehicle = selfVehicle(args);
+    args[0] = zen::val_bool(vehicle && vehicle->ensureBuilt());
+    return 1;
+}
+
+static int vehicleResetSuspension(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    if (Vehicle* vehicle = selfVehicle(args))
+        vehicle->resetSuspension();
+    return 0;
+}
+
+// ------------------------------------------------------------- Motorcycle
+
+static int motorcycleSetThrottle(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Motorcycle* motorcycle = selfMotorcycle(args))
+        if (nargs >= 1)
+            motorcycle->setThrottle((f32)zen::to_number(args[0]));
+    return 0;
+}
+
+static int motorcycleSetBrake(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Motorcycle* motorcycle = selfMotorcycle(args))
+        if (nargs >= 1)
+            motorcycle->setBrake((f32)zen::to_number(args[0]));
+    return 0;
+}
+
+static int motorcycleSetSteer(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Motorcycle* motorcycle = selfMotorcycle(args))
+        if (nargs >= 1)
+            motorcycle->setSteer((f32)zen::to_number(args[0]));
+    return 0;
+}
+
+static int motorcycleGetSpeedKmh(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Motorcycle* motorcycle = selfMotorcycle(args);
+    args[0] = zen::val_float(motorcycle ? static_cast<f64>(motorcycle->speedKmh()) : 0.0);
+    return 1;
+}
+
+static int motorcycleGetCurrentLeanAngle(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Motorcycle* motorcycle = selfMotorcycle(args);
+    args[0] = zen::val_float(motorcycle ? static_cast<f64>(motorcycle->currentLeanAngle()) : 0.0);
+    return 1;
+}
+
+static int motorcycleIsValid(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Motorcycle* motorcycle = selfMotorcycle(args);
+    args[0] = zen::val_bool(motorcycle && motorcycle->ensureBuilt());
+    return 1;
+}
+
+static int motorcycleResetSuspension(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    if (Motorcycle* motorcycle = selfMotorcycle(args))
+        motorcycle->resetSuspension();
+    return 0;
 }
 
 // ------------------------------------------------------------ MorphRenderer
@@ -2520,9 +3663,619 @@ static int fractureGetShardCount(zen::VM* vm, zen::Value* args, int nargs)
     return 1;
 }
 
+// -------------------------------------------------------------------- Road
+
+static int roadAddPoint(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    Road* road = selfRoad(args);
+    if (!road || nargs < 1)
+    {
+        args[0] = zen::val_bool(false);
+        return 1;
+    }
+    GameObject* point = readGameObject(args[0]);
+    const f32 width = nargs >= 2 ? (f32)zen::to_number(args[1]) : 6.0f;
+    args[0] = zen::val_bool(road->addPoint(point, width));
+    return 1;
+}
+
+static int roadInsertPoint(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    Road* road = selfRoad(args);
+    if (!road || nargs < 2)
+    {
+        args[0] = zen::val_bool(false);
+        return 1;
+    }
+    const usize index = (usize)zen::to_integer(args[0]);
+    GameObject* point = readGameObject(args[1]);
+    const f32 width = nargs >= 3 ? (f32)zen::to_number(args[2]) : 6.0f;
+    args[0] = zen::val_bool(road->insertPoint(index, point, width));
+    return 1;
+}
+
+static int roadRemovePoint(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    Road* road = selfRoad(args);
+    if (!road || nargs < 1)
+    {
+        args[0] = zen::val_bool(false);
+        return 1;
+    }
+    args[0] = zen::val_bool(road->removePoint(readGameObject(args[0])));
+    return 1;
+}
+
+static int roadClearPoints(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    if (Road* road = selfRoad(args))
+        road->clearPoints();
+    return 0;
+}
+
+static int roadGetPointCount(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Road* road = selfRoad(args);
+    args[0] = zen::val_int(road ? (s64)road->pointCount() : 0);
+    return 1;
+}
+
+static int roadSetPointWidth(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Road* road = selfRoad(args))
+        if (nargs >= 2)
+            road->setPointWidth((usize)zen::to_integer(args[0]), (f32)zen::to_number(args[1]));
+    return 0;
+}
+
+static int roadGetPointWidth(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    Road* road = selfRoad(args);
+    const usize index = nargs >= 1 ? (usize)zen::to_integer(args[0]) : 0;
+    args[0] = zen::val_float(road ? (f64)road->pointWidth(index) : 0.0);
+    return 1;
+}
+
+// terrain is a GameObject handle rather than a Terrain component handle: the
+// engine has no script-facing Terrain class of its own (Terrain is not in
+// kScriptComponents), so this is the only shape script code could pass in.
+static int roadSetTerrain(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Road* road = selfRoad(args))
+        if (nargs >= 1)
+        {
+            GameObject* object = readGameObject(args[0]);
+            road->setTerrain(object ? object->getComponent<Terrain>() : nullptr);
+        }
+    return 0;
+}
+
+static int roadSetSubdivisions(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Road* road = selfRoad(args))
+        if (nargs >= 1)
+            road->setSubdivisions((u32)zen::to_integer(args[0]));
+    return 0;
+}
+
+static int roadGetSubdivisions(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Road* road = selfRoad(args);
+    args[0] = zen::val_int(road ? (s64)road->subdivisions() : 0);
+    return 1;
+}
+
+static int roadSetTextureRepeat(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Road* road = selfRoad(args))
+        if (nargs >= 1)
+            road->setTextureRepeat((f32)zen::to_number(args[0]));
+    return 0;
+}
+
+static int roadGetTextureRepeat(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Road* road = selfRoad(args);
+    args[0] = zen::val_float(road ? (f64)road->textureRepeat() : 0.0);
+    return 1;
+}
+
+static int roadSetSurfaceOffset(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Road* road = selfRoad(args))
+        if (nargs >= 1)
+            road->setSurfaceOffset((f32)zen::to_number(args[0]));
+    return 0;
+}
+
+static int roadGetSurfaceOffset(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Road* road = selfRoad(args);
+    args[0] = zen::val_float(road ? (f64)road->surfaceOffset() : 0.0);
+    return 1;
+}
+
+static int roadSetConformTerrain(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (Road* road = selfRoad(args))
+        if (nargs >= 1)
+            road->setConformTerrain(zen::is_truthy(args[0]));
+    return 0;
+}
+
+static int roadGetConformTerrain(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Road* road = selfRoad(args);
+    args[0] = zen::val_bool(road && road->conformTerrain());
+    return 1;
+}
+
+static int roadRebuild(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    if (Road* road = selfRoad(args))
+        road->rebuild();
+    return 0;
+}
+
+static int roadIsValid(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    (void)nargs;
+    Road* road = selfRoad(args);
+    args[0] = zen::val_bool(road && road->valid());
+    return 1;
+}
+
+// Reads three 0-255 channels starting at `index` - the r, g, b tail every
+// draw_*() native below takes instead of a colour object: a script picking a
+// debug colour is choosing three numbers, not building a Color instance first.
+static Color argColor(zen::Value* args, int nargs, int index)
+{
+    const u8 r = static_cast<u8>(glm::clamp(argFloat(args, nargs, index, 255.0f), 0.0f, 255.0f));
+    const u8 g =
+        static_cast<u8>(glm::clamp(argFloat(args, nargs, index + 1, 255.0f), 0.0f, 255.0f));
+    const u8 b =
+        static_cast<u8>(glm::clamp(argFloat(args, nargs, index + 2, 255.0f), 0.0f, 255.0f));
+    return Color(r, g, b);
+}
+
+// draw_line(from, to, r, g, b) - a bare segment, the building block every
+// other draw_*() below composes out of DebugDraw3D::line().
+static int drawLine(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (nargs >= 5 && isVec3Instance(args[0]) && isVec3Instance(args[1]))
+        DebugDraw().line(readVec3(args[0]), readVec3(args[1]), argColor(args, nargs, 2));
+    return 0;
+}
+
+// draw_arrow(from, to, r, g, b) - a single head at `to`, sized off the
+// segment's own length so it reads at any scale a script draws at.
+static int drawArrow(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (nargs >= 5 && isVec3Instance(args[0]) && isVec3Instance(args[1]))
+    {
+        const glm::vec3 from = readVec3(args[0]);
+        const glm::vec3 to = readVec3(args[1]);
+        const f32 headSize = glm::distance(from, to) * 0.15f;
+        DebugDraw().arrow(from, to, 0.0f, headSize, argColor(args, nargs, 2));
+    }
+    return 0;
+}
+
+// draw_cross(position, size, r, g, b) - marks a point without implying a
+// facing, unlike draw_arrow().
+static int drawCross(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (nargs >= 5 && isVec3Instance(args[0]))
+        DebugDraw().cross(readVec3(args[0]), argFloat(args, nargs, 1, 0.1f),
+                          argColor(args, nargs, 2));
+    return 0;
+}
+
+// draw_box(min, max, r, g, b) - the two corners build the AABB DebugDraw3D::box()
+// wants; a script has no reason to see the AABB type itself.
+static int drawBox(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (nargs >= 5 && isVec3Instance(args[0]) && isVec3Instance(args[1]))
+    {
+        AABB bounds;
+        bounds.expand(readVec3(args[0]));
+        bounds.expand(readVec3(args[1]));
+        DebugDraw().box(bounds, argColor(args, nargs, 2));
+    }
+    return 0;
+}
+
+// draw_circle(center, normal, radius, r, g, b) - DebugDraw3D::circle() takes
+// the two vectors (u, v) that span the circle's own plane, not a normal, so
+// a perpendicular basis is built here from `normal` the same way
+// perpendicularBasis() does in DebugDraw3D.cpp (not reachable from here, it
+// sits in that file's own anonymous namespace): pick whichever world axis is
+// least parallel to the normal as a reference, then two cross products give
+// an orthonormal (right, up) pair to hand to circle().
+static int drawCircle(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (nargs >= 6 && isVec3Instance(args[0]) && isVec3Instance(args[1]))
+    {
+        const glm::vec3 center = readVec3(args[0]);
+        const glm::vec3 normal = readVec3(args[1]);
+        const f32 normalLength = glm::length(normal);
+        if (normalLength > 1e-6f)
+        {
+            const glm::vec3 axis = normal / normalLength;
+            const glm::vec3 reference =
+                glm::abs(axis.y) > 0.99f ? glm::vec3(0.0f, 0.0f, 1.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
+            const glm::vec3 right = glm::normalize(glm::cross(axis, reference));
+            const glm::vec3 up = glm::cross(right, axis);
+            DebugDraw().circle(center, right, up, argFloat(args, nargs, 2, 1.0f), 24,
+                               argColor(args, nargs, 3));
+        }
+    }
+    return 0;
+}
+
+// draw_sphere(center, radius, r, g, b) - DebugDraw3D has no sphere() of its
+// own; pointLightGizmo() already draws exactly this, three circles around
+// the world axes, for a point light's range, so it is reused here rather
+// than duplicated.
+static int drawSphere(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (nargs >= 4 && isVec3Instance(args[0]))
+        DebugDraw().pointLightGizmo(readVec3(args[0]), argFloat(args, nargs, 1, 1.0f),
+                                    argColor(args, nargs, 2), 24);
+    return 0;
+}
+
+// draw_axis(position, size) - builds the translation matrix axis() expects;
+// a script only ever wants this at a point, never with its own rotation, so
+// the identity basis is filled in here rather than exposed as a parameter.
+static int drawAxis(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (nargs >= 2 && isVec3Instance(args[0]))
+        DebugDraw().axis(glm::translate(glm::mat4(1.0f), readVec3(args[0])),
+                         argFloat(args, nargs, 1, 1.0f));
+    return 0;
+}
+
+// self.normalized() - nil for a zero-length vector rather than the NaN
+// glm::normalize() would otherwise hand back, since that NaN would silently
+// contaminate every reading further down a script (an AI steering direction
+// computed from it, say).
+static int vec3Normalized(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)nargs;
+    const glm::vec3 v = readVec3(args[-1]);
+    args[0] = glm::length(v) > 1e-6f ? makeVec3(vm, glm::normalize(v)) : zen::val_nil();
+    return 1;
+}
+
+static int vec3Dot(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (nargs >= 1 && isVec3Instance(args[0]))
+        args[0] = zen::val_float(static_cast<f64>(glm::dot(readVec3(args[-1]), readVec3(args[0]))));
+    else
+        args[0] = zen::val_float(0.0);
+    return 1;
+}
+
+static int vec3Cross(zen::VM* vm, zen::Value* args, int nargs)
+{
+    const glm::vec3 other = nargs >= 1 && isVec3Instance(args[0]) ? readVec3(args[0])
+                                                                   : glm::vec3(0.0f);
+    args[0] = makeVec3(vm, glm::cross(readVec3(args[-1]), other));
+    return 1;
+}
+
+static int vec3Distance(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (nargs >= 1 && isVec3Instance(args[0]))
+        args[0] =
+            zen::val_float(static_cast<f64>(glm::distance(readVec3(args[-1]), readVec3(args[0]))));
+    else
+        args[0] = zen::val_float(0.0);
+    return 1;
+}
+
+static int vec3Lerp(zen::VM* vm, zen::Value* args, int nargs)
+{
+    const glm::vec3 other = nargs >= 1 && isVec3Instance(args[0]) ? readVec3(args[0])
+                                                                   : glm::vec3(0.0f);
+    const f32 t = argFloat(args, nargs, 1, 0.0f);
+    args[0] = makeVec3(vm, glm::mix(readVec3(args[-1]), other, t));
+    return 1;
+}
+
+static int vec3Scale(zen::VM* vm, zen::Value* args, int nargs)
+{
+    args[0] = makeVec3(vm, readVec3(args[-1]) * argFloat(args, nargs, 0, 1.0f));
+    return 1;
+}
+
+// Shared by angle_between()/angle_between_xyz() - degrees, not radians: a
+// script comparing against a field-of-view constant (90, say) reads far more
+// naturally in degrees than in a fraction of pi. A zero-length side reads as
+// parallel (0 degrees) rather than producing the NaN glm::angle() would give
+// an unnormalized zero vector.
+static f32 mathAngleBetweenValue(const glm::vec3& a, const glm::vec3& b)
+{
+    const f32 lengths = glm::length(a) * glm::length(b);
+    if (lengths < 1e-6f)
+        return 0.0f;
+    const f32 cosine = glm::clamp(glm::dot(a, b) / lengths, -1.0f, 1.0f);
+    return glm::degrees(std::acos(cosine));
+}
+
+static int mathAngleBetween(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (nargs < 2 || !isVec3Instance(args[0]) || !isVec3Instance(args[1]))
+    {
+        args[0] = zen::val_float(0.0);
+        return 1;
+    }
+    args[0] = zen::val_float(
+        static_cast<f64>(mathAngleBetweenValue(readVec3(args[0]), readVec3(args[1]))));
+    return 1;
+}
+
+// Scalar twin of angle_between() - six loose numbers instead of two Vec3
+// instances; nil operands never applied here since there is no instance to
+// be absent, so a script simply cannot construct the "0 degrees" nil case
+// by omission the way the Vec3 version can.
+static int mathAngleBetweenXyz(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    if (nargs < 6)
+    {
+        args[0] = zen::val_float(0.0);
+        return 1;
+    }
+    const glm::vec3 a(argFloat(args, nargs, 0, 0.0f), argFloat(args, nargs, 1, 0.0f),
+                      argFloat(args, nargs, 2, 0.0f));
+    const glm::vec3 b(argFloat(args, nargs, 3, 0.0f), argFloat(args, nargs, 4, 0.0f),
+                      argFloat(args, nargs, 5, 0.0f));
+    args[0] = zen::val_float(static_cast<f64>(mathAngleBetweenValue(a, b)));
+    return 1;
+}
+
+// Shared by move_towards()/move_towards_xyz() - the point on the segment
+// from current to target that is maxDelta closer, clamped at target itself
+// so it never overshoots - the same "arrive, don't oscillate" behaviour
+// Unity's Vector3.MoveTowards gives a script driving an AI's own position
+// each frame.
+static glm::vec3 mathMoveTowardsValue(const glm::vec3& current, const glm::vec3& target,
+                                     f32 maxDelta)
+{
+    const glm::vec3 delta = target - current;
+    const f32 distance = glm::length(delta);
+    return distance <= maxDelta || distance < 1e-6f ? target
+                                                    : current + (delta / distance) * maxDelta;
+}
+
+static int mathMoveTowards(zen::VM* vm, zen::Value* args, int nargs)
+{
+    if (nargs < 3 || !isVec3Instance(args[0]) || !isVec3Instance(args[1]))
+    {
+        args[0] = zen::val_nil();
+        return 1;
+    }
+    const glm::vec3 current = readVec3(args[0]);
+    const glm::vec3 target = readVec3(args[1]);
+    const f32 maxDelta = argFloat(args, nargs, 2, 0.0f);
+    args[0] = makeVec3(vm, mathMoveTowardsValue(current, target, maxDelta));
+    return 1;
+}
+
+// Scalar twin of move_towards() - current/target arrive as six loose
+// numbers, maxDelta as the seventh; the result comes back as three numbers
+// rather than nil-or-instance, since current == target is not a failure
+// here, just current itself, unlike direction_to() below.
+static int mathMoveTowardsXyz(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    glm::vec3 result(0.0f);
+    if (nargs >= 7)
+    {
+        const glm::vec3 current(argFloat(args, nargs, 0, 0.0f), argFloat(args, nargs, 1, 0.0f),
+                                argFloat(args, nargs, 2, 0.0f));
+        const glm::vec3 target(argFloat(args, nargs, 3, 0.0f), argFloat(args, nargs, 4, 0.0f),
+                               argFloat(args, nargs, 5, 0.0f));
+        const f32 maxDelta = argFloat(args, nargs, 6, 0.0f);
+        result = mathMoveTowardsValue(current, target, maxDelta);
+    }
+    args[0] = zen::val_float(result.x);
+    args[1] = zen::val_float(result.y);
+    args[2] = zen::val_float(result.z);
+    return 3;
+}
+
+// Shared by rotate_towards()/rotate_towards_xyz() - currentDir turned at
+// most maxDegrees towards targetDir, both read as directions (not required
+// to already be unit length) and the result always normalized - what steers
+// an AI's own heading a limited number of degrees per frame without ever
+// snapping straight onto the target. Returns false when either direction is
+// too short to normalize, the only case that has no answer to give.
+static bool mathRotateTowardsValue(const glm::vec3& rawCurrent, const glm::vec3& rawTarget,
+                                   f32 maxDegrees, glm::vec3& outResult)
+{
+    const f32 currentLength = glm::length(rawCurrent);
+    const f32 targetLength = glm::length(rawTarget);
+    if (currentLength < 1e-6f || targetLength < 1e-6f)
+        return false;
+    const glm::vec3 current = rawCurrent / currentLength;
+    const glm::vec3 target = rawTarget / targetLength;
+
+    const f32 cosine = glm::clamp(glm::dot(current, target), -1.0f, 1.0f);
+    const f32 angleDegrees = glm::degrees(std::acos(cosine));
+    if (angleDegrees <= maxDegrees || angleDegrees < 1e-4f)
+    {
+        outResult = target;
+        return true;
+    }
+
+    glm::vec3 axis = glm::cross(current, target);
+    const f32 axisLength = glm::length(axis);
+    // current and target are opposite (180 degrees apart): cross() is zero
+    // and gives no turning axis, so one is built perpendicular to current
+    // instead, the same fallback arrowHead() uses for a straight-up segment.
+    if (axisLength < 1e-6f)
+    {
+        axis = glm::cross(glm::abs(current.y) > 0.99f ? glm::vec3(1.0f, 0.0f, 0.0f)
+                                                       : glm::vec3(0.0f, 1.0f, 0.0f),
+                          current);
+    }
+    axis = glm::normalize(axis);
+    const glm::quat rotation = glm::angleAxis(glm::radians(maxDegrees), axis);
+    outResult = glm::normalize(rotation * current);
+    return true;
+}
+
+static int mathRotateTowards(zen::VM* vm, zen::Value* args, int nargs)
+{
+    if (nargs < 3 || !isVec3Instance(args[0]) || !isVec3Instance(args[1]))
+    {
+        args[0] = zen::val_nil();
+        return 1;
+    }
+    glm::vec3 result;
+    if (!mathRotateTowardsValue(readVec3(args[0]), readVec3(args[1]), argFloat(args, nargs, 2, 0.0f),
+                               result))
+    {
+        args[0] = zen::val_nil();
+        return 1;
+    }
+    args[0] = makeVec3(vm, result);
+    return 1;
+}
+
+// Scalar twin of rotate_towards() - same (success, x, y, z) convention as
+// the NavMeshSurface point queries: a zero-length direction has no rotation
+// to give, so (false, 0, 0, 0) comes back instead of nil.
+static int mathRotateTowardsXyz(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    glm::vec3 result(0.0f);
+    bool ok = false;
+    if (nargs >= 7)
+    {
+        const glm::vec3 current(argFloat(args, nargs, 0, 0.0f), argFloat(args, nargs, 1, 0.0f),
+                                argFloat(args, nargs, 2, 0.0f));
+        const glm::vec3 target(argFloat(args, nargs, 3, 0.0f), argFloat(args, nargs, 4, 0.0f),
+                               argFloat(args, nargs, 5, 0.0f));
+        const f32 maxDegrees = argFloat(args, nargs, 6, 0.0f);
+        ok = mathRotateTowardsValue(current, target, maxDegrees, result);
+    }
+    args[0] = zen::val_bool(ok);
+    args[1] = zen::val_float(result.x);
+    args[2] = zen::val_float(result.y);
+    args[3] = zen::val_float(result.z);
+    return 4;
+}
+
+// direction_to(from, to) -> the unit vector from one point to the other, nil
+// when the two points coincide (there is no direction to give).
+static int mathDirectionTo(zen::VM* vm, zen::Value* args, int nargs)
+{
+    if (nargs < 2 || !isVec3Instance(args[0]) || !isVec3Instance(args[1]))
+    {
+        args[0] = zen::val_nil();
+        return 1;
+    }
+    const glm::vec3 delta = readVec3(args[1]) - readVec3(args[0]);
+    const f32 length = glm::length(delta);
+    args[0] = length > 1e-6f ? makeVec3(vm, delta / length) : zen::val_nil();
+    return 1;
+}
+
+// Scalar twin of direction_to() - same (success, x, y, z) convention as
+// every other _xyz query that can fail: (false, 0, 0, 0) when the two points
+// coincide, (true, x, y, z) otherwise.
+static int mathDirectionToXyz(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    glm::vec3 direction(0.0f);
+    bool ok = false;
+    if (nargs >= 6)
+    {
+        const glm::vec3 from(argFloat(args, nargs, 0, 0.0f), argFloat(args, nargs, 1, 0.0f),
+                             argFloat(args, nargs, 2, 0.0f));
+        const glm::vec3 to(argFloat(args, nargs, 3, 0.0f), argFloat(args, nargs, 4, 0.0f),
+                           argFloat(args, nargs, 5, 0.0f));
+        const glm::vec3 delta = to - from;
+        const f32 length = glm::length(delta);
+        if (length > 1e-6f)
+        {
+            direction = delta / length;
+            ok = true;
+        }
+    }
+    args[0] = zen::val_bool(ok);
+    args[1] = zen::val_float(direction.x);
+    args[2] = zen::val_float(direction.y);
+    args[3] = zen::val_float(direction.z);
+    return 4;
+}
 
 static void sceneScriptBindingsInit(zen::VM* vm)
 {
+    // Global rather than methods on any class - DebugDraw3D is a singleton
+    // (DebugDraw3D::getSingleton(), reached through DebugDraw() everywhere
+    // else), not a Scene facility, so a script has no owning instance to hang
+    // these off of, the same reasoning as the input natives in
+    // ScriptModule.cpp. Cleared at the start of every frame and consumed by
+    // the render pass right after Component update - see Scene::update() -
+    // so a call from on_start()/on_update() shows up the same frame; nothing
+    // else in the frame reads them.
+    vm->def_native("draw_line", drawLine, 5);
+    vm->def_native("draw_arrow", drawArrow, 5);
+    vm->def_native("draw_cross", drawCross, 5);
+    vm->def_native("draw_box", drawBox, 5);
+    vm->def_native("draw_circle", drawCircle, 6);
+    vm->def_native("draw_sphere", drawSphere, 4);
+    vm->def_native("draw_axis", drawAxis, 2);
+
+    vm->def_native("angle_between", mathAngleBetween, 2);
+    vm->def_native("angle_between_xyz", mathAngleBetweenXyz, 6);
+    vm->def_native("move_towards", mathMoveTowards, 3);
+    vm->def_native("move_towards_xyz", mathMoveTowardsXyz, 7);
+    vm->def_native("rotate_towards", mathRotateTowards, 3);
+    vm->def_native("rotate_towards_xyz", mathRotateTowardsXyz, 7);
+    vm->def_native("direction_to", mathDirectionTo, 2);
+    vm->def_native("direction_to_xyz", mathDirectionToXyz, 6);
+
     // Match the script-side shape used by Kinetix2D without importing its
     // 2D API: Radion scripts derive from ScriptComponent and receive their
     // 3D GameObject through self.node. Concrete Radion component handles
@@ -2564,6 +4317,12 @@ static void sceneScriptBindingsInit(zen::VM* vm)
         .method("__add__", vec3Add, 1)
         .method("__sub__", vec3Sub, 1)
         .method("__mul__", vec3Mul, 1)
+        .method("normalized", vec3Normalized, 0)
+        .method("dot", vec3Dot, 1)
+        .method("cross", vec3Cross, 1)
+        .method("distance", vec3Distance, 1)
+        .method("lerp", vec3Lerp, 2)
+        .method("scale", vec3Scale, 1)
         .constructable(true)
         .persistent(false)
         .end();
@@ -2575,6 +4334,41 @@ static void sceneScriptBindingsInit(zen::VM* vm)
         .field("grounded")
         .field("normal")
         .field("displacement")
+        .constructable(false)
+        .persistent(false)
+        .end();
+
+    // Built only from C++ (makeColor) as the return value of
+    // Material.get_base_color()/get_emissive() - a script never constructs
+    // one directly.
+    gColorClass = vm->def_class("Color")
+        .field("r")
+        .field("g")
+        .field("b")
+        .field("a")
+        .constructable(false)
+        .persistent(false)
+        .end();
+
+    // Not a Component - an override slot on a MeshRenderer, addressed by the
+    // owning GameObject's id and the slot index rather than by its own
+    // identity (see makeMaterialHandle/selfMaterial). native_data is set to
+    // the Scene, exactly like a GameObject handle, not to a MeshRenderer* or
+    // a Material* - the override vector it lives in reallocates whenever
+    // another slot gains its first override, which would leave a stored
+    // pointer dangling.
+    gMaterialClass = vm->def_class("Material")
+        .field("object_id")
+        .field("slot")
+        .method("get_base_color", materialGetBaseColor, 0)
+        .method("set_base_color", materialSetBaseColor, 4)
+        .method("get_emissive", materialGetEmissive, 0)
+        .method("set_emissive", materialSetEmissive, 4)
+        .method("get_metallic", materialGetMetallic, 0)
+        .method("set_metallic", materialSetMetallic, 1)
+        .method("get_roughness", materialGetRoughness, 0)
+        .method("set_roughness", materialSetRoughness, 1)
+        .method("get_name", materialGetName, 0)
         .constructable(false)
         .persistent(false)
         .end();
@@ -2625,14 +4419,20 @@ static void sceneScriptBindingsInit(zen::VM* vm)
         .field("id")
         .method("get_name", goGetName, 0)
         .method("set_name", goSetName, 1)
+        .method("get_tag", goGetTag, 0)
+        .method("set_tag", goSetTag, 1)
         .method("get_active", goGetActive, 0)
         .method("set_active", goSetActive, 1)
         .method("get_position", goGetPosition, 0)
         .method("set_position", goSetPosition, 1)
+        .method("get_position_xyz", goGetPositionXyz, 0)
+        .method("set_position_xyz", goSetPositionXyz, 3)
         .method("get_scale", goGetScale, 0)
         .method("set_scale", goSetScale, 1)
         .method("get_rotation", goGetRotation, 0)
         .method("set_rotation", goSetRotation, 1)
+        .method("get_rotation_xyz", goGetRotationXyz, 0)
+        .method("set_rotation_xyz", goSetRotationXyz, 3)
         .method("yaw", goYaw, 1)
         .method("pitch", goPitch, 1)
         .method("roll", goRoll, 1)
@@ -2645,13 +4445,23 @@ static void sceneScriptBindingsInit(zen::VM* vm)
         .method("is_disposed", goIsDisposed, 0)
         .method("get_global_position", goGetGlobalPosition, 0)
         .method("set_global_position", goSetGlobalPosition, 1)
+        .method("get_global_position_xyz", goGetGlobalPositionXyz, 0)
+        .method("set_global_position_xyz", goSetGlobalPositionXyz, 3)
         .method("get_global_rotation", goGetGlobalRotation, 0)
         .method("set_global_rotation", goSetGlobalRotation, 1)
         .method("translate", goTranslate, 1)
+        .method("translate_xyz", goTranslateXyz, 3)
+        .method("get_forward", goGetForward, 0)
+        .method("get_forward_xyz", goGetForwardXyz, 0)
+        .method("get_right", goGetRight, 0)
+        .method("get_right_xyz", goGetRightXyz, 0)
+        .method("get_up", goGetUp, 0)
+        .method("get_up_xyz", goGetUpXyz, 0)
         .method("move_forward", goMoveForward, 1)
         .method("move_right", goMoveRight, 1)
         .method("move_up", goMoveUp, 1)
         .method("look_at", goLookAt, 2)
+        .method("look_at_xyz", goLookAtXyz, 6)
         .method("get_static", goGetStatic, 0)
         .method("set_static", goSetStatic, 1)
         .method("is_active_in_hierarchy", goIsActiveInHierarchy, 0)
@@ -2667,6 +4477,8 @@ static void sceneScriptBindingsInit(zen::VM* vm)
 
     vm->def_class("Scene")
         .method("find", sceneFind, 1)
+        .method("find_by_tag", sceneFindByTag, 1)
+        .method("find_component", sceneFindComponent, 1)
         .method("create", sceneCreate, 2)
         .method("destroy", sceneDestroy, 1)
         .method("reparent", sceneReparent, 2)
@@ -2906,6 +4718,39 @@ static int meshRendererClearMaterialOverrides(zen::VM* vm, zen::Value* args, int
     if (MeshRenderer* renderer = selfMeshRenderer(args))
         renderer->clearMaterialOverrides();
     return 0;
+}
+
+// Hands the script a handle to this slot's OVERRIDE, never the mesh's own
+// shared material - ensureMaterialOverride() copies the mesh material into
+// the slot the first time, so the handle always names something private to
+// this object. Without that, a script writing through get_material() would
+// change every other object still reading the mesh's material directly.
+static int meshRendererGetMaterial(zen::VM* vm, zen::Value* args, int nargs)
+{
+    MeshRenderer* renderer = selfMeshRenderer(args);
+    if (!renderer || nargs < 1)
+    {
+        args[0] = zen::val_nil();
+        return 1;
+    }
+    const u32 slot = (u32)zen::to_integer(args[0]);
+    renderer->ensureMaterialOverride(slot);
+    args[0] = makeMaterialHandle(vm, renderer->owner(), slot);
+    return 1;
+}
+
+static int meshRendererFindMaterial(zen::VM* vm, zen::Value* args, int nargs)
+{
+    (void)vm;
+    MeshRenderer* renderer = selfMeshRenderer(args);
+    if (!renderer || nargs < 1 || !zen::is_string(args[0]))
+    {
+        args[0] = zen::val_int(-1);
+        return 1;
+    }
+    const std::string name(zen::safe_string_chars(args[0]), (usize)zen::safe_string_len(args[0]));
+    args[0] = zen::val_int((s64)renderer->findMaterialSlot(name));
+    return 1;
 }
 
 static int meshRendererHasMesh(zen::VM* vm, zen::Value* args, int nargs)
@@ -3632,6 +5477,8 @@ void SceneScriptBindings::registerComponentClasses(ScriptCache& cache)
     meshRenderer.method("get_hidden_submesh_count", meshRendererGetHiddenSubmeshCount, 0);
     meshRenderer.method("get_material_override_count", meshRendererGetMaterialOverrideCount, 0);
     meshRenderer.method("clear_material_overrides", meshRendererClearMaterialOverrides, 0);
+    meshRenderer.method("get_material", meshRendererGetMaterial, 1);
+    meshRenderer.method("find_material", meshRendererFindMaterial, 1);
     meshRenderer.method("has_mesh", meshRendererHasMesh, 0);
     meshRenderer.method("set_box", meshRendererSetBox, 3);
     meshRenderer.method("set_sphere", meshRendererSetSphere, 1);
@@ -3777,6 +5624,8 @@ void SceneScriptBindings::registerComponentClasses(ScriptCache& cache)
     agent.parent("Component");
     agent.method("set_goal", agentSetGoal, 1);
     agent.method("get_goal", agentGetGoal, 0);
+    agent.method("set_goal_xyz", agentSetGoalXyz, 3);
+    agent.method("get_goal_xyz", agentGetGoalXyz, 0);
     agent.method("goal_reached", agentGoalReached, 0);
     agent.method("get_goal_radius", agentGetGoalRadius, 0);
     agent.method("set_goal_radius", agentSetGoalRadius, 1);
@@ -3880,8 +5729,54 @@ void SceneScriptBindings::registerComponentClasses(ScriptCache& cache)
     softBody.method("get_pressure", softBodyGetPressure, 0);
     softBody.method("has_volume_constraint", softBodyGetHasVolumeConstraint, 0);
     softBody.method("get_current_volume", softBodyGetCurrentVolume, 0);
+    softBody.method("set_pin_mode", softBodySetPinMode, 1);
+    softBody.method("set_left_anchor", softBodySetLeftAnchor, 1);
+    softBody.method("set_right_anchor", softBodySetRightAnchor, 1);
+    softBody.method("get_left_anchor", softBodyGetLeftAnchor, 0);
+    softBody.method("get_right_anchor", softBodyGetRightAnchor, 0);
     softBody.persistent(true).constructable(false);
     cache.setComponentClass(ComponentType::SoftBody, softBody.end());
+
+    auto grass = vm.def_class("Grass");
+    grass.parent("Component");
+    grass.method("add_influencer", grassAddInfluencer, 3);
+    grass.method("add_influencer_xyz", grassAddInfluencerXyz, 5);
+    grass.method("clear_influencers", grassClearInfluencers, 0);
+    grass.method("get_influencer_count", grassGetInfluencerCount, 0);
+    grass.method("set_wind", grassSetWind, 1);
+    grass.method("get_wind", grassGetWind, 0);
+    grass.method("set_height", grassSetHeight, 1);
+    grass.method("get_height", grassGetHeight, 0);
+    grass.method("set_stiffness", grassSetStiffness, 1);
+    grass.method("get_stiffness", grassGetStiffness, 0);
+    grass.method("set_drag", grassSetDrag, 1);
+    grass.method("get_drag", grassGetDrag, 0);
+    grass.method("get_count", grassGetCount, 0);
+    grass.persistent(true).constructable(false);
+    cache.setComponentClass(ComponentType::Grass, grass.end());
+
+    auto vehicle = vm.def_class("Vehicle");
+    vehicle.parent("Component");
+    vehicle.method("set_throttle", vehicleSetThrottle, 1);
+    vehicle.method("set_brake", vehicleSetBrake, 1);
+    vehicle.method("set_steer", vehicleSetSteer, 1);
+    vehicle.method("get_speed_kmh", vehicleGetSpeedKmh, 0);
+    vehicle.method("is_valid", vehicleIsValid, 0);
+    vehicle.method("reset_suspension", vehicleResetSuspension, 0);
+    vehicle.persistent(true).constructable(false);
+    cache.setComponentClass(ComponentType::Vehicle, vehicle.end());
+
+    auto motorcycle = vm.def_class("Motorcycle");
+    motorcycle.parent("Component");
+    motorcycle.method("set_throttle", motorcycleSetThrottle, 1);
+    motorcycle.method("set_brake", motorcycleSetBrake, 1);
+    motorcycle.method("set_steer", motorcycleSetSteer, 1);
+    motorcycle.method("get_speed_kmh", motorcycleGetSpeedKmh, 0);
+    motorcycle.method("get_current_lean_angle", motorcycleGetCurrentLeanAngle, 0);
+    motorcycle.method("is_valid", motorcycleIsValid, 0);
+    motorcycle.method("reset_suspension", motorcycleResetSuspension, 0);
+    motorcycle.persistent(true).constructable(false);
+    cache.setComponentClass(ComponentType::Motorcycle, motorcycle.end());
 
     auto fracture = vm.def_class("Fracture");
     fracture.parent("Component");
@@ -3905,6 +5800,48 @@ void SceneScriptBindings::registerComponentClasses(ScriptCache& cache)
     morphRenderer.method("has_clip", morphRendererHasClip, 1);
     morphRenderer.persistent(true).constructable(false);
     cache.setComponentClass(ComponentType::MorphRenderer, morphRenderer.end());
+
+    auto road = vm.def_class("Road");
+    road.parent("Component");
+    road.method("add_point", roadAddPoint, 2);
+    road.method("insert_point", roadInsertPoint, 3);
+    road.method("remove_point", roadRemovePoint, 1);
+    road.method("clear_points", roadClearPoints, 0);
+    road.method("get_point_count", roadGetPointCount, 0);
+    road.method("set_point_width", roadSetPointWidth, 2);
+    road.method("get_point_width", roadGetPointWidth, 1);
+    road.method("set_terrain", roadSetTerrain, 1);
+    road.method("set_subdivisions", roadSetSubdivisions, 1);
+    road.method("get_subdivisions", roadGetSubdivisions, 0);
+    road.method("set_texture_repeat", roadSetTextureRepeat, 1);
+    road.method("get_texture_repeat", roadGetTextureRepeat, 0);
+    road.method("set_surface_offset", roadSetSurfaceOffset, 1);
+    road.method("get_surface_offset", roadGetSurfaceOffset, 0);
+    road.method("set_conform_terrain", roadSetConformTerrain, 1);
+    road.method("get_conform_terrain", roadGetConformTerrain, 0);
+    road.method("rebuild", roadRebuild, 0);
+    road.method("is_valid", roadIsValid, 0);
+    road.persistent(true).constructable(false);
+    cache.setComponentClass(ComponentType::Road, road.end());
+
+    auto navMeshSurface = vm.def_class("NavMeshSurface");
+    navMeshSurface.parent("Component");
+    navMeshSurface.method("is_built", navMeshSurfaceIsBuilt, 0);
+    navMeshSurface.method("build", navMeshSurfaceBuild, 0);
+    navMeshSurface.method("nearest_point", navMeshSurfaceNearestPoint, 1);
+    navMeshSurface.method("nearest_point_xyz", navMeshSurfaceNearestPointXyz, 3);
+    navMeshSurface.method("is_reachable", navMeshSurfaceIsReachable, 2);
+    navMeshSurface.method("is_reachable_xyz", navMeshSurfaceIsReachableXyz, 6);
+    navMeshSurface.method("path_length", navMeshSurfacePathLength, 2);
+    navMeshSurface.method("find_path", navMeshSurfaceFindPath, 2);
+    navMeshSurface.method("find_path_xyz", navMeshSurfaceFindPathXyz, 6);
+    navMeshSurface.method("path_point_count", navMeshSurfacePathPointCount, 1);
+    navMeshSurface.method("path_point", navMeshSurfacePathPoint, 2);
+    navMeshSurface.method("path_release", navMeshSurfacePathRelease, 1);
+    navMeshSurface.method("random_point", navMeshSurfaceRandomPoint, 2);
+    navMeshSurface.method("random_point_xyz", navMeshSurfaceRandomPointXyz, 4);
+    navMeshSurface.persistent(true).constructable(false);
+    cache.setComponentClass(ComponentType::NavMeshSurface, navMeshSurface.end());
 }
 
 static const zen::NativeLib kSceneScriptLib = {

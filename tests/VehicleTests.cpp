@@ -1,6 +1,8 @@
 #include "PCH.h"
 
+#include "DebugDraw3D.h"
 #include "Scene.h"
+#include "VehicleComponent.h"
 #include "collision/CollisionShape.h"
 #include "dynamics/MotorcycleController.h"
 #include "dynamics/RaycastVehicle.h"
@@ -281,6 +283,79 @@ void testDegenerateWheelAxesStayFinite()
         CHECK(finiteVec(glm::vec3(transform[column])));
 }
 
+// A debug wheel must stay attached to the rendered chassis between physics
+// steps. At 60 m/s, drawing the latest physics pose instead puts it up to
+// half a metre ahead, with the offset changing with the render frame time.
+void testWheelDebugFollowsInterpolatedChassis()
+{
+    Scene scene;
+    scene.setGravity(glm::vec3(0.0f));
+    scene.setRunningInEditor(false);
+    const f32 step = scene.fixedStep();
+
+    GameObject* groundObject = scene.createGameObject("ground");
+    RigidBody* ground = groundObject->addComponent<RigidBody>();
+    ground->setBox(glm::vec3(100.0f, 0.5f, 100.0f));
+    ground->setBodyType(BodyType::Static);
+    groundObject->setPosition(glm::vec3(0.0f, -0.5f, 0.0f));
+
+    GameObject* object = scene.createGameObject("car");
+    object->setPosition(glm::vec3(0.0f, 0.6f, 0.0f));
+    RigidBody* chassis = object->addComponent<RigidBody>();
+    chassis->setBox(glm::vec3(0.1f));
+    chassis->setMass(1200.0f);
+    chassis->setDamping(1.0f, 1.0f);
+    chassis->setCanSleep(false);
+    chassis->setVelocity(glm::vec3(0.0f, 0.0f, 60.0f));
+
+    Vehicle* vehicle = object->addComponent<Vehicle>();
+    Vehicle::WheelSetup setup;
+    setup.connectionLocal = glm::vec3(0.9f, -0.4f, 1.7f);
+    setup.powered = true;
+    vehicle->addWheel(setup);
+    vehicle->setThrottle(1.0f);
+    scene.update(step);
+    CHECK(near(chassis->position().z - object->globalPosition().z, 0.5f));
+
+    // Save the physical geometry for comparison, with interpolation off.
+    // updatePhysics() refreshes alpha without advancing a step here.
+    scene.setPhysicsInterpolation(false);
+    scene.update(step * 0.125f);
+    DebugDraw().clear();
+    scene.debugDrawVehicles(true, true);
+    const std::vector<DebugLine3D> physicalLines = DebugDraw().lines();
+    CHECK(!physicalLines.empty());
+    CHECK(vehicle->physics()->wheel(0).inContact);
+
+    scene.setPhysicsInterpolation(true);
+    for (u32 frame = 0; frame < 3; ++frame)
+    {
+        scene.update(step * 0.25f);
+        const glm::vec3 bodyPosition = chassis->position();
+        const RaycastVehicle::Wheel before = vehicle->physics()->wheel(0);
+        DebugDraw().clear();
+        scene.debugDrawVehicles(true, true);
+        const auto& lines = DebugDraw().lines();
+        CHECK(lines.size() == physicalLines.size());
+        const glm::vec3 visualOffset = object->globalPosition() - bodyPosition;
+        for (usize i = 0; i < lines.size() && i < physicalLines.size(); ++i)
+        {
+            CHECK(glm::length(lines[i].from - (physicalLines[i].from + visualOffset)) < 1e-4f);
+            CHECK(glm::length(lines[i].to - (physicalLines[i].to + visualOffset)) < 1e-4f);
+        }
+        const glm::vec3 visualConnection =
+            glm::vec3(object->globalTransform() * glm::vec4(setup.connectionLocal, 1.0f));
+        if (!lines.empty())
+            CHECK(glm::length(lines.front().from - visualConnection) < 1e-4f);
+        CHECK(chassis->position() == bodyPosition);
+        const RaycastVehicle::Wheel& after = vehicle->physics()->wheel(0);
+        CHECK(after.hardPointWorld == before.hardPointWorld);
+        CHECK(after.contactPoint == before.contactPoint);
+        CHECK(after.inContact == before.inContact);
+    }
+    DebugDraw().clear();
+}
+
 // ------------------------------------------------------------- motorcycle
 
 struct BikeStep
@@ -428,6 +503,7 @@ int main()
     testFreeFallWithoutGroundStaysFinite();
     testWheelSquareToTheSurfaceStaysFinite();
     testDegenerateWheelAxesStayFinite();
+    testWheelDebugFollowsInterpolatedChassis();
     testMotorcycleStaysUprightDrivingStraight();
     testMotorcycleLeansIntoATurn();
     testMotorcycleFallsWithTheLeanSpringOff();

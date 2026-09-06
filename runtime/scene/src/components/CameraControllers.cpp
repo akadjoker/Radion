@@ -283,11 +283,11 @@ bool FPS::invertY() const
     return mInvertY;
 }
 
-Orbit::Orbit() : Component(Type, ComponentEventUpdate)
+Orbit::Orbit() : Component(Type, ComponentEventLateUpdate)
 {
 }
 
-void Orbit::onUpdate(f32)
+void Orbit::onLateUpdate(f32)
 {
     if (editingBlocksController(owner()))
         return;
@@ -407,11 +407,11 @@ void Orbit::clampDistance()
     mDistance = glm::clamp(mDistance, mMinDistance, mMaxDistance);
 }
 
-Maya::Maya() : Component(Type, ComponentEventUpdate)
+Maya::Maya() : Component(Type, ComponentEventLateUpdate)
 {
 }
 
-void Maya::onUpdate(f32)
+void Maya::onLateUpdate(f32)
 {
     if (editingBlocksController(owner()))
         return;
@@ -564,11 +564,11 @@ void Maya::clampDistance()
     mDistance = glm::clamp(mDistance, mMinDistance, mMaxDistance);
 }
 
-ThirdPerson::ThirdPerson() : Component(Type, ComponentEventUpdate)
+ThirdPerson::ThirdPerson() : Component(Type, ComponentEventLateUpdate)
 {
 }
 
-void ThirdPerson::onUpdate(f32 deltaTime)
+void ThirdPerson::onLateUpdate(f32 deltaTime)
 {
     if (editingBlocksController(owner()))
         return;

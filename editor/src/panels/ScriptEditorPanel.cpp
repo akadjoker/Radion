@@ -176,11 +176,15 @@ void ScriptEditorPanel::onImGui()
     if (showWhitespace)
         ImGui::PopStyleColor();
     ImGui::SameLine();
-    if (mShowMinimap)
+    // Taken before the button, which toggles it: reading the flag again after
+    // the click would pop on the frame it turned on and skip the pop on the
+    // frame it turned off.
+    const bool minimapActive = mShowMinimap;
+    if (minimapActive)
         ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
     if (ImGui::Button(ICON_MDI_MAP))
         mShowMinimap = !mShowMinimap;
-    if (mShowMinimap)
+    if (minimapActive)
         ImGui::PopStyleColor();
     ImGui::SameLine();
     if (ImGui::Button(ICON_MDI_MAGNIFY_MINUS))

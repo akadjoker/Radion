@@ -7,9 +7,11 @@
 #include "EditorToasts.h"
 #include "Log.h"
 #include "EditorSettings.h"
+#include "MaterialEditSession.h"
 #include "Engine.h"
 #include "ImGuiFileDialog.h"
 #include "SceneSerializer.h"
+#include "Skeleton.h"
 #include "Types.h"
 
 #include <filesystem>
@@ -67,6 +69,15 @@ public:
         return mToasts;
     }
 
+    // The material slot the Inspector currently has open, so leaving it -
+    // by picking a different slot, a different object, or clearing the
+    // selection - writes the mesh's .material sidecar back to disk when
+    // that slot's data actually changed.
+    MaterialEditSession& materialEditSession()
+    {
+        return mMaterialEditSession;
+    }
+
     // Which bone/IK chain of the selected object's Animator the viewport
     // gizmo currently manipulates - AnimationPanel sets it from its bone/IK
     // list, ViewportPanel reads it to retarget its gizmo onto a bone instead
@@ -82,6 +93,15 @@ public:
     AnimationPoseTarget& animationPoseTarget()
     {
         return mAnimationPoseTarget;
+    }
+
+    // The clip being authored: the Animation panel records poses into it, the
+    // Dope Sheet edits its keys, and either can save it. One clip rather than
+    // one per panel, so the keys a pose recorded are the keys the sheet
+    // shows.
+    AnimationClip& authoringClip()
+    {
+        return mAuthoringClip;
     }
 
     // Which of the selected object's Radion::Ragdoll parts the viewport gizmo
@@ -164,8 +184,9 @@ public:
     // Forest/Grass instead of picking whatever is under the cursor. One
     // shared mode rather than a bool per component keeps the two exclusive -
     // ticking Grass' box while Tree is on turns Tree off, the way a radio
-    // button would.
-    enum class VegetationPlacementMode : u8 { None, Tree, Grass };
+    // button would. The Erase modes do the same but call erase() with the
+    // shared paint radius instead of planting.
+    enum class VegetationPlacementMode : u8 { None, Tree, Grass, TreeErase, GrassErase };
     VegetationPlacementMode& vegetationPlacementMode()
     {
         return mVegetationPlacementMode;
@@ -173,6 +194,10 @@ public:
     u32& vegetationPlacementSpecies()
     {
         return mVegetationPlacementSpecies;
+    }
+    f32& vegetationPlacementRadius()
+    {
+        return mVegetationPlacementRadius;
     }
 
     // Which of the two scene views is allowed to render this frame. Every
@@ -465,6 +490,26 @@ public:
         return mGameTexture;
     }
 
+    // Republished every frame each panel renders, so the GIF recorder always
+    // reads whichever texture is current even across a panel resize (which
+    // destroys and recreates its RenderTextureOutput under a new handle).
+    void publishViewportOutput(const RenderTextureOutput& output)
+    {
+        mViewportOutput = output;
+    }
+    const RenderTextureOutput& viewportOutput() const
+    {
+        return mViewportOutput;
+    }
+    void publishGameOutput(const RenderTextureOutput& output)
+    {
+        mGameOutput = output;
+    }
+    const RenderTextureOutput& gameOutput() const
+    {
+        return mGameOutput;
+    }
+
 private:
     SceneRenderSettings sceneRenderSettings();
     void runFrame(f32 deltaTime);
@@ -486,6 +531,8 @@ private:
     void addSceneToProject(const std::string& scenePath);
     void launchRunner();
     void stopRunner();
+    // Run menu: start/stop a GIF of whichever view is live.
+    void drawRecordingMenuItems();
     void updateRunner();
     bool runnerRunning() const
     {
@@ -510,9 +557,12 @@ private:
     EditorSelection mSelection;
     ObjectPickRequest mObjectPick;
     EditorToasts mToasts;
+    MaterialEditSession mMaterialEditSession;
+    u64 mMaterialEditSessionObject = 0;
     // logSink() is a plain function pointer with no `this` to route through.
     static EditorApplication* sInstance;
     AnimationPoseTarget mAnimationPoseTarget;
+    AnimationClip mAuthoringClip;
     RagdollPartTarget mRagdollPartTarget;
     PickedSubmesh mPickedSubmesh;
     SubmeshSelection mSubmeshSelection;
@@ -520,6 +570,7 @@ private:
     bool mSurfaceProbe = false;
     VegetationPlacementMode mVegetationPlacementMode = VegetationPlacementMode::None;
     u32 mVegetationPlacementSpecies = 0;
+    f32 mVegetationPlacementRadius = 20.0f;
     std::string mScenePath; // empty until the first Save/Save As or a successful Open
     s64 mRunnerPid = 0;
     bool mDirty = false;
@@ -556,6 +607,8 @@ private:
     bool mShowOcclusionDebug = false;
     bool mShowSubmeshBounds = false;
     TextureHandle mGameTexture;
+    RenderTextureOutput mViewportOutput;
+    RenderTextureOutput mGameOutput;
 
     enum FileDialogAction
     {

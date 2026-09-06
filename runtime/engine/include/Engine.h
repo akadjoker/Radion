@@ -22,6 +22,7 @@ class RenderList;
 class BatchRenderer;
 class ScreenDrawPass;
 struct RenderListStats;
+struct ReflectionStats;
 class PostProcessStack;
 class Lighting;
 class VolumetricPass;
@@ -183,9 +184,19 @@ public:
     // is the caller's cue to quit rather than carry on.
     bool waitForAsyncLoads(const char* stage);
 
-    // Captures the presented backbuffer as an animated GIF. Recording is
-    // sampled by flip(), so callers only need to toggle it around their loop.
-    bool startGifRecording();
+    // Captures an animated GIF, sampled by flip() so callers only need to
+    // toggle it around their loop. With an invalid `source`, captures the
+    // presented backbuffer (window and all). With a valid one, captures that
+    // texture instead - readColorPixels() straight off it, none of the
+    // window's own panels included. `source` can be repointed frame to frame
+    // through setGifRecordingSource() as a render target is recreated (a
+    // panel resize) without restarting the recording.
+    // `maxWidth` downscales anything wider before encoding; `targetFps`
+    // selects which frames of the ones flip() sees are kept, both because a
+    // full-resolution, full-framerate GIF is impractically large.
+    bool startGifRecording(TextureHandle source = TextureHandle(), u32 width = 0, u32 height = 0,
+                           u32 maxWidth = 640, u32 targetFps = 15);
+    void setGifRecordingSource(TextureHandle source, u32 width, u32 height);
     void stopGifRecording();
     bool isGifRecording() const;
     int gifRecordingFrameCount() const;
@@ -221,6 +232,15 @@ public:
     {
         return mImGuiVisible && mImGui.wantsKeyboard();
     }
+    // Calibrates Input's mouse coordinates and UiSystem's screen size to a
+    // sub-rectangle of the window instead of the whole window - the editor's
+    // Game view calls this every frame with its on-screen image rect and the
+    // texture resolution rendered into it, so a script reading mouse_position()
+    // or a UiControl doing hit-testing sees coordinates local to that view. A
+    // standalone build never calls this and update() keeps using the window's
+    // own drawable size, exactly as before this existed.
+    void setGameViewRect(const Rect& screenRect, u32 logicalWidth, u32 logicalHeight);
+    void resetGameViewRect();
     void drawSkyContents();
     void drawPostProcessContents();
     void drawProfilerContents();
@@ -295,6 +315,7 @@ public:
     VolumetricPass* volumetric();
     LensFlarePass* lensFlare();
     const char* reflectionSource() const;
+    const ReflectionStats* reflectionStats() const;
     void setEnabledPasses(u32 mask);
     u32 enabledPasses() const;
     void setPassEnabled(u32 bit, bool enabled);
@@ -347,9 +368,16 @@ public:
     bool debugShowShadowCascades = false;
     bool debugShowShadowAtlas = false;
 
+    // Whether the debug views below are emitted while the game is the live
+    // view. Off, they are an editor-only aid; on, they draw over the running
+    // game too. Each view still needs its own flag - this only decides where.
+    bool debugDrawInGame = false;
+
     bool debugShowPhysicsShapes = false;
     bool debugShowPhysicsContacts = false;
     bool debugShowPhysicsJoints = false;
+    bool debugShowVehicleWheels = false;
+    bool debugShowVehicleContacts = false;
 
     // Every Radion::Obstacle's shape and seenFrom() arrow - Scene::
     // debugDrawObstacles(), same family as the physics flags above. The
@@ -399,6 +427,10 @@ private:
     SkySettings mSky;
     EnvironmentProbe mProbe;
     bool mProbeCaptureDeferred = false;
+    bool mGameViewActive = false;
+    Rect mGameViewRect;
+    u32 mGameViewLogicalWidth = 0;
+    u32 mGameViewLogicalHeight = 0;
     RenderResolution mRenderResolution;
     TemporalState mTemporal[3];
     // How long the last flip() spent on the overlay and on present() - both

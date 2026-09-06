@@ -25,6 +25,7 @@
 #include "Shadows.h"
 #include "VolumetricPass.h"
 #include "panels/AnimationPanel.h"
+#include "panels/DopeSheetPanel.h"
 #include "panels/AssetsPanel.h"
 #include "panels/ConsolePanel.h"
 #include "panels/DebugPanel.h"
@@ -235,6 +236,9 @@ void EditorApplication::applyPersistedDebugSettings()
     mEngine.debugShowPhysicsShapes = mSettings.showPhysicsShapes;
     mEngine.debugShowPhysicsContacts = mSettings.showPhysicsContacts;
     mEngine.debugShowPhysicsJoints = mSettings.showPhysicsJoints;
+    mEngine.debugDrawInGame = mSettings.debugDrawInGame;
+    mEngine.debugShowVehicleWheels = mSettings.showVehicleWheels;
+    mEngine.debugShowVehicleContacts = mSettings.showVehicleContacts;
     mEngine.debugShowAIObstacles = mSettings.showAIObstacles;
     mEngine.debugShowAIContainment = mSettings.showAIContainment;
     mEngine.debugShowAIAgents = mSettings.showAIAgents;
@@ -263,6 +267,9 @@ void EditorApplication::storeRuntimeDebugSettings()
     mSettings.showPhysicsShapes = mEngine.debugShowPhysicsShapes;
     mSettings.showPhysicsContacts = mEngine.debugShowPhysicsContacts;
     mSettings.showPhysicsJoints = mEngine.debugShowPhysicsJoints;
+    mSettings.debugDrawInGame = mEngine.debugDrawInGame;
+    mSettings.showVehicleWheels = mEngine.debugShowVehicleWheels;
+    mSettings.showVehicleContacts = mEngine.debugShowVehicleContacts;
     mSettings.showAIObstacles = mEngine.debugShowAIObstacles;
     mSettings.showAIContainment = mEngine.debugShowAIContainment;
     mSettings.showAIAgents = mEngine.debugShowAIAgents;
@@ -334,6 +341,9 @@ void EditorApplication::startDeferredStartupLoad()
 
 EditorApplication::~EditorApplication()
 {
+    // Before mEngine's scene goes away with it: same reasoning as
+    // replaceScene() flushing ahead of the swap.
+    mMaterialEditSession.flush(*this);
     // Shutdown logs after this object is gone otherwise reach mToasts.
     sInstance = nullptr;
     mSettings.cursor3D = mCursor3D;
@@ -363,6 +373,7 @@ void EditorApplication::buildPanels()
     mPanels.push_back(new VolumePanel(*this));
     mPanels.push_back(new ConsolePanel(*this));
     mPanels.push_back(new AnimationPanel(*this));
+    mPanels.push_back(new DopeSheetPanel(*this));
     mPanels.push_back(new DebugPanel(*this));
     mPanels.push_back(new ProfilerPanel(*this));
     for (EditorPanel* panel : mPanels)
@@ -558,6 +569,10 @@ void EditorApplication::applyNewSceneRenderDefaults()
 
 void EditorApplication::replaceScene(Scene* replacement)
 {
+    // Before the old scene goes away: flush() resolves its tracked object id
+    // through scene(), which still has to be the scene that id belongs to.
+    mMaterialEditSession.flush(*this);
+    mMaterialEditSessionObject = 0;
     replacement->setRunningInEditor(true);
     mEngine.setActiveScene(replacement);
     mSelection.clear();
@@ -2026,6 +2041,11 @@ void EditorApplication::drawMainMenuBar()
             stopRunner();
         ImGui::EndMenu();
     }
+    if (ImGui::BeginMenu("Record"))
+    {
+        drawRecordingMenuItems();
+        ImGui::EndMenu();
+    }
     if (ImGui::BeginMenu("Windows"))
     {
         for (EditorPanel* panel : mPanels)
@@ -2406,6 +2426,16 @@ void EditorApplication::runFrame(f32 deltaTime)
         mSubmeshSelection.object = 0;
         mSubmeshSelection.indices.clear();
     }
+    // Same reasoning as mSubmeshSelection just above: the object selection
+    // changes from several places, so the material session is closed here
+    // rather than at each of them. track() itself only tells slots of the
+    // same object apart, so a changed object id is the one case it cannot
+    // notice on its own.
+    if (mSelection.selectedId() != mMaterialEditSessionObject)
+    {
+        mMaterialEditSession.flush(*this);
+        mMaterialEditSessionObject = mSelection.selectedId();
+    }
     // mScenePath is cleared while a prefab is being edited, so this could
     // not fire anyway - stated as well as arranged, because "the temporary
     // scene is never written over the user's scene file" is the invariant,
@@ -2546,6 +2576,43 @@ void EditorApplication::launchRunner()
     mRunnerPid = child;
     Log::info("Editor: runner started on '%s'", target.c_str());
 #endif
+}
+
+// Records whichever view is live, so the menu needs no source picker of its
+// own - the Debug panel's GIF section is where a different source, width or
+// frame rate is chosen, and a recording started from either place is the same
+// one the other reports on.
+void EditorApplication::drawRecordingMenuItems()
+{
+    if (mEngine.isGifRecording())
+    {
+        // The frame count is shown as disabled text, not folded into the
+        // MenuItem's own label: ImGui keys a menu item's identity off its
+        // label text by default, so a label that changes every frame (the
+        // count ticking up) churns that identity every frame too - inside a
+        // popup menu that can cost the very click meant to activate it.
+        ImGui::TextDisabled("Recording  (%d frames)", mEngine.gifRecordingFrameCount());
+        if (ImGui::MenuItem("Stop Recording"))
+        {
+            const std::string filename = mEngine.gifRecordingFilename();
+            mEngine.stopGifRecording();
+            mToasts.success("Saved " + filename);
+        }
+        return;
+    }
+
+    const bool gameLive = mViewMode == ViewMode::Game;
+    const RenderTextureOutput& output = gameLive ? mGameOutput : mViewportOutput;
+    if (ImGui::MenuItem("Record GIF", nullptr, false, output.valid()))
+    {
+        if (mEngine.startGifRecording(output.color, output.width, output.height))
+            mToasts.info(gameLive ? "Recording the Game view" : "Recording the Viewport");
+        else
+            mToasts.warning("Could not start recording");
+    }
+    if (!output.valid() && ImGui::IsItemHovered())
+        ImGui::SetTooltip("Open the %s panel and let it render a frame first.",
+                          gameLive ? "Game" : "Viewport");
 }
 
 void EditorApplication::stopRunner()

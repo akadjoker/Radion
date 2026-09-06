@@ -55,6 +55,10 @@ public:
     bool plant(const GrassClump& clump);
     bool clump(u32 index, GrassClump& clump) const;
     void clear();
+
+    // Removes every clump whose position falls within radius of centre, in
+    // the same space paint()/plant() take. Returns how many were removed.
+    u32 erase(const glm::vec3& centre, f32 radius);
     u32 count() const;
 
     // Height in metres, before the atlas region's own size multiplier. Width
@@ -84,8 +88,10 @@ public:
     f32 stiffness() const;
     f32 drag() const;
 
-    // Spheres that push the grass aside. Cleared and re-added each frame by
-    // whatever is moving through the field; only the first eight are kept.
+    // Spheres that push the grass aside. Cleared by the scene at the start of
+    // every frame; a mover re-adds itself each update, so an influencer only
+    // lasts as long as something keeps asking for it. Only the first eight
+    // are kept.
     void clearInfluencers();
     bool addInfluencer(const glm::vec3& centre, f32 radius, f32 force);
     u32 influencerCount() const;

@@ -68,25 +68,28 @@ MeshHandle MeshRenderer::mesh() const
     return mMesh;
 }
 
+void MeshRenderer::growMaterialOverrides(u32 slot)
+{
+    // std::vector::resize value-initializes every new slot to a blank
+    // Material() - and emitSubmesh() (RenderList.cpp) reads ANY index
+    // below materialOverrideCount() as a real override, mesh's own
+    // material or not. Left blank, setting slot 12 alone would silently
+    // blank out every submesh on slots 0-11 too: untextured, unlit,
+    // white. Filling each new slot with the mesh's own material first
+    // keeps every index genuinely valid the instant it exists, so only
+    // the one slot actually being set here ever changes what renders.
+    const usize previousCount = mMaterialOverrides.size();
+    mMaterialOverrides.resize(slot + 1);
+    const Mesh* mesh = Assets().getMesh(mMesh);
+    if (mesh)
+        for (usize i = previousCount; i < mesh->materials.size() && i <= slot; ++i)
+            mMaterialOverrides[i] = materialForOverride(mesh->materials[i]);
+}
+
 void MeshRenderer::setMaterialOverride(u32 slot, const Material& material)
 {
     if (slot >= mMaterialOverrides.size())
-    {
-        // std::vector::resize value-initializes every new slot to a blank
-        // Material() - and emitSubmesh() (RenderList.cpp) reads ANY index
-        // below materialOverrideCount() as a real override, mesh's own
-        // material or not. Left blank, setting slot 12 alone would silently
-        // blank out every submesh on slots 0-11 too: untextured, unlit,
-        // white. Filling each new slot with the mesh's own material first
-        // keeps every index genuinely valid the instant it exists, so only
-        // the one slot actually being set here ever changes what renders.
-        const usize previousCount = mMaterialOverrides.size();
-        mMaterialOverrides.resize(slot + 1);
-        const Mesh* mesh = Assets().getMesh(mMesh);
-        if (mesh)
-            for (usize i = previousCount; i < mesh->materials.size() && i <= slot; ++i)
-                mMaterialOverrides[i] = materialForOverride(mesh->materials[i]);
-    }
+        growMaterialOverrides(slot);
     Material replacement = materialForOverride(material);
     // sync() may already have allocated a UBO for this slot. Replacing the
     // value without releasing it leaks one buffer on every Inspector edit.
@@ -98,6 +101,35 @@ void MeshRenderer::setMaterialOverride(u32 slot, const Material& material)
         manager.resolvePipeline(mMaterialOverrides[slot], mesh->colorLayout);
         manager.sync(mMaterialOverrides[slot]);
     }
+}
+
+void MeshRenderer::ensureMaterialOverride(u32 slot)
+{
+    if (slot < mMaterialOverrides.size())
+        return;
+    growMaterialOverrides(slot);
+    if (const Mesh* mesh = Assets().getMesh(mMesh))
+    {
+        MaterialManager& manager = MaterialManager::getSingleton();
+        manager.resolvePipeline(mMaterialOverrides[slot], mesh->colorLayout);
+        manager.sync(mMaterialOverrides[slot]);
+    }
+}
+
+s32 MeshRenderer::findMaterialSlot(const std::string& name) const
+{
+    const Mesh* mesh = Assets().getMesh(mMesh);
+    if (!mesh)
+        return -1;
+    for (usize slot = 0; slot < mesh->materials.size(); ++slot)
+    {
+        const std::string& activeName = slot < mMaterialOverrides.size()
+                                             ? mMaterialOverrides[slot].name
+                                             : mesh->materials[slot].name;
+        if (activeName == name)
+            return static_cast<s32>(slot);
+    }
+    return -1;
 }
 
 void MeshRenderer::clearMaterialOverrides()

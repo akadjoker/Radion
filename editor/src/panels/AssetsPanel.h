@@ -143,6 +143,10 @@ private:
     glm::vec3 mImportTranslation{0.0f}; // offset from the 3D cursor, not a world position
     glm::vec3 mImportRotationEuler{0.0f}; // degrees
     f32 mImportScale = 1.0f;
+    // Whether Rotate/Scale go into the vertices of the saved .rmesh instead of
+    // onto the new object's transform. Off for a rigged or morph source, where
+    // the vertices are not the only thing in that space.
+    bool mImportBakeTransform = true;
     bool mImportOptimize = false; // merge submeshes that share a material, cuts draw calls
     bool mImportSplit = false; // break oversized submeshes into spatially local pieces for the BVH
     int mImportSplitTriangles = 4000;
@@ -176,12 +180,16 @@ private:
     std::filesystem::path mCreateTargetDirectory;
     char mNewFolderName[128] = "New Folder";
     char mNewScriptName[128] = "NewScript";
+    char mNewMaterialName[128] = "NewMaterial";
     bool mOpenCreateFolderPopup = false;
     bool mOpenCreateScriptPopup = false;
+    bool mOpenCreateMaterialPopup = false;
     void openCreateFolderPopup(const std::filesystem::path& directory);
     void openCreateScriptPopup(const std::filesystem::path& directory);
+    void openCreateMaterialPopup(const std::filesystem::path& directory);
     void drawCreateFolderPopup();
     void drawCreateScriptPopup();
+    void drawCreateMaterialPopup();
 
     // Right-click an image asset > Generate Normal Map.../Generate
     // Heightmap... - Pixmap::generate_normal_map()/generate_heightmap()

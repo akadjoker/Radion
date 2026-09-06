@@ -10,6 +10,7 @@
 #include "Shadows.h"
 #include "VolumetricPass.h"
 
+#include <string>
 #include <vector>
 
 namespace Radion
@@ -19,6 +20,21 @@ class DepthPass;
 class ShadowPass;
 class PostProcessStack;
 class ShadowDebugView;
+
+// What the frame's reflection pass actually did, for the DebugPanel: how many
+// surfaces asked, how many the apparent-size test turned away, how many
+// passes ran and the total time they cost. Requested/culled are only
+// meaningful for MaterialMirror - Water/Ocean carry no size test (see
+// Renderer::executeReflection()) and are counted only in `rendered`. A free
+// struct, not nested in Renderer, so Engine.h can forward-declare it the same
+// way it already does RenderListStats.
+struct ReflectionStats
+{
+    u32 requested = 0;
+    u32 culledBySize = 0;
+    u32 rendered = 0;
+    f32 milliseconds = 0.0f;
+};
 
 // The frame as data: an ordered list of techniques, executed in the order they
 // were added. Adding a stage is adding an entry.
@@ -61,19 +77,27 @@ public:
     // the HDR scene colour.
     void executeLensFlare(const FrameContext& frame, PostProcessStack& post);
 
-    // The planar reflection every water surface reads, rendered from the
-    // camera mirrored through the water plane and published under
-    // kReflectionTargetName. Which plane comes from the ocean queue itself, so
-    // a scene with an Ocean in it gets a reflection without asking: this used
-    // to be every demo's own job - its own target, its own mirrored camera,
-    // its own resize handling - which is how two demos ended up with two
-    // slightly different versions of it.
+    // The planar reflection every water/mirror surface reads. One plane used
+    // to mean one pass and one texture, published under kReflectionTargetName;
+    // now every MaterialMirror/Water/Ocean surface that asks for a reflection
+    // this frame gets its own pass into its own target, addressed by index -
+    // see FrameContext::reflectionViewProjections - a scene with N reflective
+    // surfaces still gets a reflection each, without asking, the same way a
+    // single Ocean always has.
     //
-    // Runs before the scene's own draw, and fills in frame.reflectionViewProj
-    // for the surfaces that project through it. Does nothing, cheaply, when
-    // no surface this frame wants a reflection.
+    // Runs before the scene's own draw, and fills in
+    // frame.reflectionViewProjections/reflectionPlaneCount for the surfaces
+    // that project through them (index 0 also lands in the legacy
+    // frame.reflectionViewProj, so a frame with exactly one plane is
+    // bit-for-bit what this used to produce). Does nothing, cheaply, when no
+    // surface this frame wants a reflection.
     bool executeReflection(ShadowCasterSource& casters, FrameContext& frame);
     const char* reflectionSource() const;
+
+    // See ReflectionStats above - a pointer, not a reference, the same idiom
+    // shadowListStats() already uses, so Engine can hand a null one through
+    // when it has no Renderer.
+    const ReflectionStats* reflectionStats() const;
 
     // The refraction half of the same idea, published under
     // kRefractionTargetName: the scene from the ordinary camera but clipped to
@@ -161,9 +185,23 @@ private:
     // camera, and nothing else may be pointing at it while that happens.
     RenderList* mCaptureList = nullptr;
 
+    // One plane's worth of executeReflection()'s own gathering pass, run
+    // once per candidate it collected - see Renderer.cpp. Broken out of
+    // executeReflection() itself only so the gather/render split is a
+    // function boundary, not a comment; every parameter here is exactly the
+    // per-plane state the single-plane version used to hold in locals.
+    bool renderReflectionPlane(ShadowCasterSource& casters, FrameContext& frame,
+                              const glm::vec3& planePoint, const glm::vec3& planeNormal,
+                              f32 resolutionScale, f32 fovZoom, f32 farPlaneOverride,
+                              bool haveMirrorRect, const glm::vec3& mirrorCornerBL,
+                              const glm::vec3& mirrorCornerBR, const glm::vec3& mirrorCornerTL,
+                              u32 index);
+
     // The reflection's own culled list, rebuilt every frame against the
     // mirrored view-projection - see executeReflection(). Kept across frames
-    // only for its storage, the same way mCaptureList is.
+    // only for its storage, the same way mCaptureList is. One list is enough
+    // for every plane: they render one at a time, never overlapping in time,
+    // so nothing needs its own.
     RenderList* mReflectionList = nullptr;
     const char* mReflectionSource = "none";
     const char* mLoggedReflectionSource = nullptr;
@@ -171,9 +209,18 @@ private:
     u32 mReflectionMaterialFlags = 0;
     RenderList* mRefractionList = nullptr;
 
-    // Half the frame's resolution, rebuilt whenever that changes - which is
-    // what makes a window resize follow without anyone outside handling it.
-    OffscreenTarget mReflection;
+    // One target per plane collected this frame, indexed the same way
+    // FrameContext::reflectionViewProjections is - see executeReflection().
+    // Grown, never shrunk, and never destroyed/recreated as a set: a plane
+    // that stops asking leaves its target idle rather than freed, and each is
+    // resized on its own only when its own resolutionScale/frame size
+    // actually changes - the same trade the single mReflection this replaces
+    // already made against doing that every frame. Index 0 is published under
+    // kReflectionTargetName exactly as the single-plane target always was, so
+    // the one-plane case reads from the same name it always has.
+    std::vector<OffscreenTarget> mReflectionTargets;
+    std::vector<glm::mat4> mReflectionViewProjections;
+    ReflectionStats mReflectionStats;
 
     // Full resolution, unlike the reflection: the surface samples this at its
     // own screen position, so anything less shows as a soft patch exactly

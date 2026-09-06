@@ -21,6 +21,7 @@
 #include "ParticleEmitter.h"
 #include "Prefab.h"
 #include "ReflectionProbe.h"
+#include "RigBuilder.h"
 #include "Road.h"
 #include "Scene.h"
 #include "Terrain.h"
@@ -56,6 +57,19 @@ Material defaultPrimitiveMaterial()
     material.params.surface.x = 0.7f; // roughness
     material.params.surface.y = 0.0f; // metal
     material.paramsDirty = true;
+    return material;
+}
+
+// A flat sheet - Plane or WallPlane - is seen from both sides as soon as it
+// leaves the ground plane (a curtain, a cloth draped by SoftBody): the back
+// face carries the same winding as the front and renders black without
+// this. Every other primitive is a closed volume, where a back face is
+// never supposed to be seen at all.
+Material defaultPrimitiveMaterial(bool twoSided)
+{
+    Material material = defaultPrimitiveMaterial();
+    if (twoSided)
+        material.flags |= MaterialTwoSided;
     return material;
 }
 
@@ -176,6 +190,7 @@ void HierarchyPanel::onImGui()
     drawPendingTerrainPopup();
     drawPendingOceanPopup();
     drawPendingGridDuplicatePopup();
+    drawPendingRigPopup();
     drawSavePrefabPopup();
 
     if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_D))
@@ -382,6 +397,8 @@ void HierarchyPanel::drawCreateMenu(GameObject* parent)
             queuePendingPrimitive(PrimitiveKind::Sphere, parent);
         if (ImGui::MenuItem("Plane"))
             queuePendingPrimitive(PrimitiveKind::Plane, parent);
+        if (ImGui::MenuItem("Wall Plane"))
+            queuePendingPrimitive(PrimitiveKind::WallPlane, parent);
         if (ImGui::MenuItem("Cylinder"))
             queuePendingPrimitive(PrimitiveKind::Cylinder, parent);
         if (ImGui::MenuItem("Cone"))
@@ -459,6 +476,31 @@ void HierarchyPanel::drawCreateMenu(GameObject* parent)
                               "rotate it to aim it anywhere. Only one reflective plane per frame "
                               "(the first found wins); for more than one, most scenes want "
                               "Reflection Probe instead.");
+        ImGui::EndMenu();
+    }
+
+    if (ImGui::BeginMenu("Rig"))
+    {
+        if (ImGui::MenuItem("Robotic Arm"))
+            queuePendingRig(RigKind::RoboticArm, parent);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("A base and a chain of hinged segments, already wired with motors - "
+                              "the first axis yaws the base, the rest pitch like an elbow.");
+        if (ImGui::MenuItem("Vertical Lift"))
+            queuePendingRig(RigKind::VerticalLift, parent);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("A static frame and a platform that rides a slider joint straight "
+                              "up, its servo sized to actually carry the platform's own weight.");
+        if (ImGui::MenuItem("Sliding Door"))
+            queuePendingRig(RigKind::SlidingDoor, parent);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("A leaf on a slider joint, travelling along the axis you pick - "
+                              "two leaves sliding apart with Double Door on.");
+        if (ImGui::MenuItem("Swing Door"))
+            queuePendingRig(RigKind::SwingDoor, parent);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("A leaf hinged at one edge, opening either way you pick - the mesh "
+                              "sits in a child object so the hinge itself stays on the edge.");
         ImGui::EndMenu();
     }
 }
@@ -612,6 +654,150 @@ void HierarchyPanel::drawPendingGridDuplicatePopup()
         mPendingGridDuplicate.open = false;
         ImGui::CloseCurrentPopup();
     }
+    ImGui::EndPopup();
+}
+
+void HierarchyPanel::queuePendingRig(RigKind kind, GameObject* parent)
+{
+    mPendingRig.open = true;
+    mPendingRig.kind = kind;
+    mPendingRig.parent = parent;
+    mPendingRig.arm = RoboticArmSetup();
+    mPendingRig.lift = VerticalLiftSetup();
+    mPendingRig.slidingDoor = SlidingDoorSetup();
+    mPendingRig.swingDoor = SwingDoorSetup();
+}
+
+// Every field here maps straight onto one RigBuilder setup struct - see
+// RigBuilder.h for what each one actually drives. Cancel (or dismissing the
+// popup) never touches the scene, the same rule every other pending-create
+// popup in this file follows.
+void HierarchyPanel::drawPendingRigPopup()
+{
+    static const char* kRigNames[] = {"Robotic Arm", "Vertical Lift", "Sliding Door", "Swing Door"};
+
+    if (mPendingRig.open)
+        ImGui::OpenPopup("Create Rig##HierarchyPendingRig");
+
+    ImGui::SetNextWindowSize(ImVec2(320.0f, 0.0f), ImGuiCond_Appearing);
+    if (!ImGui::BeginPopupModal("Create Rig##HierarchyPendingRig", &mPendingRig.open,
+                                ImGuiWindowFlags_NoResize))
+        return;
+
+    ImGui::TextUnformatted(kRigNames[static_cast<int>(mPendingRig.kind)]);
+    ImGui::Separator();
+
+    switch (mPendingRig.kind)
+    {
+    case RigKind::RoboticArm:
+    {
+        RoboticArmSetup& setup = mPendingRig.arm;
+        int axisCount = static_cast<int>(setup.axisCount);
+        if (ImGui::DragInt("Axis Count", &axisCount, 0.1f, 1, 8))
+            setup.axisCount = static_cast<u32>(glm::max(axisCount, 1));
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Number of hinges in the chain. The first yaws the base; every "
+                              "other one pitches like an elbow.");
+        ImGui::DragFloat("Base Radius", &setup.baseRadius, 0.01f, 0.05f, 100.0f);
+        ImGui::DragFloat("Base Height", &setup.baseHeight, 0.01f, 0.05f, 100.0f);
+        ImGui::DragFloat("Segment Length", &setup.segmentLength, 0.01f, 0.05f, 100.0f);
+        ImGui::DragFloat("Segment Radius", &setup.segmentRadius, 0.005f, 0.01f, 50.0f);
+        ImGui::DragFloat("Motor Max Torque", &setup.motorMaxTorque, 1.0f, 0.0f, 1.0e6f);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Torque budget every hinge in the chain is given to reach its "
+                              "commanded angle.");
+        ImGui::Checkbox("Use Servo", &setup.useServo);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("On: each hinge holds a commanded angle (setServo). Off: each hinge "
+                              "just spins at a commanded speed (setMotor).");
+        break;
+    }
+    case RigKind::VerticalLift:
+    {
+        VerticalLiftSetup& setup = mPendingRig.lift;
+        ImGui::DragFloat("Travel", &setup.travel, 0.05f, 0.05f, 1000.0f);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("How far up the platform can rise from its resting position.");
+        ImGui::DragFloat("Platform Width", &setup.platformWidth, 0.05f, 0.05f, 1000.0f);
+        ImGui::DragFloat("Platform Depth", &setup.platformDepth, 0.05f, 0.05f, 1000.0f);
+        ImGui::DragFloat("Platform Thickness", &setup.platformThickness, 0.01f, 0.01f, 100.0f);
+        ImGui::DragFloat("Motor Max Force", &setup.motorMaxForce, 1.0f, 0.0f, 1.0e6f);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("0 derives the force from the platform's own mass and gravity, "
+                              "with margin to spare - set one by hand to override it.");
+        ImGui::DragFloat("Speed", &setup.speed, 0.01f, 0.01f, 1000.0f);
+        break;
+    }
+    case RigKind::SlidingDoor:
+    {
+        SlidingDoorSetup& setup = mPendingRig.slidingDoor;
+        ImGui::DragFloat("Width", &setup.width, 0.01f, 0.05f, 100.0f);
+        ImGui::DragFloat("Height", &setup.height, 0.01f, 0.05f, 100.0f);
+        ImGui::DragFloat("Thickness", &setup.thickness, 0.005f, 0.005f, 50.0f);
+        ImGui::DragFloat("Travel", &setup.travel, 0.01f, 0.05f, 1000.0f);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("How far each leaf slides from its resting position.");
+        ImGui::DragFloat3("Slide Axis", &setup.slideAxis.x, 0.01f);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Travel direction, in the door's own local space.");
+        ImGui::DragFloat("Motor Max Force", &setup.motorMaxForce, 1.0f, 0.0f, 1.0e6f);
+        ImGui::DragFloat("Speed", &setup.speed, 0.01f, 0.01f, 1000.0f);
+        ImGui::Checkbox("Double Door", &setup.doubleDoor);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Two leaves meeting in the middle, sliding apart in opposite "
+                              "directions instead of one leaf sliding the whole travel.");
+        break;
+    }
+    case RigKind::SwingDoor:
+    {
+        SwingDoorSetup& setup = mPendingRig.swingDoor;
+        ImGui::DragFloat("Width", &setup.width, 0.01f, 0.05f, 100.0f);
+        ImGui::DragFloat("Height", &setup.height, 0.01f, 0.05f, 100.0f);
+        ImGui::DragFloat("Thickness", &setup.thickness, 0.005f, 0.005f, 50.0f);
+        ImGui::DragFloat("Open Angle", &setup.openAngle, 0.5f, 1.0f, 170.0f);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("How far the leaf swings open from closed.");
+        ImGui::Checkbox("Hinge On Left", &setup.hingeOnLeft);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Which edge the hinge sits on, facing the door from outside.");
+        ImGui::DragFloat("Motor Max Torque", &setup.motorMaxTorque, 1.0f, 0.0f, 1.0e6f);
+        break;
+    }
+    }
+
+    ImGui::Separator();
+    if (ImGui::Button("Create", ImVec2(120.0f, 0.0f)))
+    {
+        GameObject* root = nullptr;
+        switch (mPendingRig.kind)
+        {
+        case RigKind::RoboticArm:
+            root = RigBuilder::buildRoboticArm(app(), mPendingRig.parent, mPendingRig.arm);
+            break;
+        case RigKind::VerticalLift:
+            root = RigBuilder::buildVerticalLift(app(), mPendingRig.parent, mPendingRig.lift);
+            break;
+        case RigKind::SlidingDoor:
+            root = RigBuilder::buildSlidingDoor(app(), mPendingRig.parent, mPendingRig.slidingDoor);
+            break;
+        case RigKind::SwingDoor:
+            root = RigBuilder::buildSwingDoor(app(), mPendingRig.parent, mPendingRig.swingDoor);
+            break;
+        }
+        if (!root)
+            Log::error("HierarchyPanel: could not build the rig - mesh upload failed");
+
+        mPendingRig.open = false;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SetItemDefaultFocus();
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel", ImVec2(120.0f, 0.0f)))
+    {
+        mPendingRig.open = false;
+        ImGui::CloseCurrentPopup();
+    }
+
     ImGui::EndPopup();
 }
 
@@ -1110,6 +1296,12 @@ void HierarchyPanel::queuePendingPrimitive(PrimitiveKind kind, GameObject* paren
         mPendingPrimitive.segmentsA = 1;
         mPendingPrimitive.segmentsB = 1;
         break;
+    case PrimitiveKind::WallPlane:
+        mPendingPrimitive.dimensions.x = 2.0f;
+        mPendingPrimitive.dimensions.y = 2.0f;
+        mPendingPrimitive.segmentsA = 16;
+        mPendingPrimitive.segmentsB = 16;
+        break;
     case PrimitiveKind::Cylinder:
     case PrimitiveKind::Cone:
         mPendingPrimitive.dimensions.x = 0.5f;
@@ -1149,8 +1341,8 @@ void HierarchyPanel::queuePendingPrimitive(PrimitiveKind kind, GameObject* paren
 // created. Cancel (or dismissing the popup) leaves the scene untouched.
 void HierarchyPanel::drawPendingPrimitivePopup()
 {
-    static const char* kPrimitiveNames[] = {"Cube", "Sphere",  "Plane", "Cylinder",      "Cone",
-                                            "Capsule", "Torus", "Hills", "Subdivided Cube"};
+    static const char* kPrimitiveNames[] = {"Cube",   "Sphere",    "Plane", "Wall Plane", "Cylinder",
+                                            "Cone",    "Capsule",   "Torus", "Hills",    "Subdivided Cube"};
 
     if (mPendingPrimitive.open)
         ImGui::OpenPopup("Create Primitive##HierarchyPendingPrimitive");
@@ -1195,6 +1387,17 @@ void HierarchyPanel::drawPendingPrimitivePopup()
         ImGui::DragFloat("UV Tiles", &mPendingPrimitive.uvTiles, 0.1f, 0.01f, 10000.0f);
         ImGui::DragInt("Segments X", &mPendingPrimitive.segmentsA, 0.2f, 1, 256);
         ImGui::DragInt("Segments Z", &mPendingPrimitive.segmentsB, 0.2f, 1, 256);
+        break;
+    case PrimitiveKind::WallPlane:
+        ImGui::DragFloat("Width", &mPendingPrimitive.dimensions.x, 0.05f, 0.01f, 10000.0f);
+        ImGui::DragFloat("Height", &mPendingPrimitive.dimensions.y, 0.05f, 0.01f, 10000.0f);
+        ImGui::DragFloat("UV Tiles", &mPendingPrimitive.uvTiles, 0.1f, 0.01f, 10000.0f);
+        ImGui::DragInt("Segments X", &mPendingPrimitive.segmentsA, 0.2f, 1, 256);
+        ImGui::DragInt("Segments Y", &mPendingPrimitive.segmentsB, 0.2f, 1, 256);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Standing upright in the XY plane instead of flat in XZ - the top "
+                             "row sits at a real world height, so a SoftBody's TopRow/Anchors "
+                             "pin modes have something to grab without rotating the object.");
         break;
     case PrimitiveKind::Cylinder:
     case PrimitiveKind::Cone:
@@ -1267,6 +1470,12 @@ void HierarchyPanel::drawPendingPrimitivePopup()
                 static_cast<u32>(mPendingPrimitive.segmentsA),
                 static_cast<u32>(mPendingPrimitive.segmentsB), mPendingPrimitive.uvTiles);
             break;
+        case PrimitiveKind::WallPlane:
+            handle = assets.createWallPlane(
+                mPendingPrimitive.dimensions.x, mPendingPrimitive.dimensions.y,
+                static_cast<u32>(mPendingPrimitive.segmentsA),
+                static_cast<u32>(mPendingPrimitive.segmentsB), mPendingPrimitive.uvTiles);
+            break;
         case PrimitiveKind::Cylinder:
             handle = assets.createCylinder(mPendingPrimitive.dimensions.x,
                                            mPendingPrimitive.dimensions.y,
@@ -1308,8 +1517,10 @@ void HierarchyPanel::drawPendingPrimitivePopup()
             if (object)
             {
                 MeshRenderer* renderer = object->addComponent<MeshRenderer>();
+                const bool twoSided = mPendingPrimitive.kind == PrimitiveKind::Plane ||
+                                     mPendingPrimitive.kind == PrimitiveKind::WallPlane;
                 renderer->setMesh(handle);
-                renderer->setMaterialOverride(0, defaultPrimitiveMaterial());
+                renderer->setMaterialOverride(0, defaultPrimitiveMaterial(twoSided));
             }
             finishCreateObject(app(), object);
         }

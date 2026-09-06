@@ -32,6 +32,7 @@ layout(std430, binding = 8) readonly buffer SimBuffer { Sim sims[]; };
 out vec2  vUV;
 
 out vec3  vNormal;
+out vec3  vUp;
 out vec3  vWorldPos;
 out float vAltura01;
 out vec3  vTint;
@@ -120,8 +121,8 @@ void main()
     // Normal do quad, puxada para a da superficie. Erva real dispersa muita
     // luz; uma normal puramente lateral escurece o tufo e ele fica um recorte
     // preto contra o ceu.
-    vec3 nQuad = normalize(cross(lado, up));
-    vNormal = normalize(mix(nQuad, up, 0.6));
+    vNormal = normalize(cross(lado, up));
+    vUp = up;
 
     // Variacao de tinta SEM clarear: o intervalo antigo ia ate' (1.05,1.0,0.8),
     // ou seja multiplicava a textura por mais de 1 e lavava-a. Agora so'

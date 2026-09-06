@@ -18,10 +18,6 @@ static int scriptModuleVersion(zen::VM* vm, zen::Value* args, int nargs)
     return 1;
 }
 
-static const zen::NativeReg kRadionFunctions[] = {
-    {"version", scriptModuleVersion, 0},
-};
-
 static int inputIsKeyDown(zen::VM* vm, zen::Value* args, int nargs)
 {
     (void)vm;
@@ -118,30 +114,30 @@ static int inputGetMouseWheelMove(zen::VM* vm, zen::Value* args, int nargs)
     return 1;
 }
 
+static const zen::NativeReg kRadionFunctions[] = {
+    {"version", scriptModuleVersion, 0},
+};
+
 static void scriptModuleInit(zen::VM* vm)
 {
     // VM::resolve_native_globals() (vm.cpp) re-runs every registered lib's
     // init_fn whenever bytecode is loaded, and ScriptCache loads bytecode for
-    // every cached script - so without this guard, "Input" and all the KEY_/
-    // MOUSE_ constants below would be redefined (a fresh class from def_class,
-    // a fresh global from def_global) on every single cache load.
-    if (!zen::is_nil(vm->get_global("Input")))
+    // every cached script - so without this guard every native and constant
+    // below would be redefined on every single cache load.
+    if (!zen::is_nil(vm->get_global("KEY_W")))
         return;
 
-    auto input = vm->def_class("Input");
-    input.method("is_key_down", inputIsKeyDown, 1);
-    input.method("is_key_pressed", inputIsKeyPressed, 1);
-    input.method("is_key_released", inputIsKeyReleased, 1);
-    input.method("is_key_up", inputIsKeyUp, 1);
-    input.method("is_mouse_down", inputIsMouseDown, 1);
-    input.method("is_mouse_pressed", inputIsMousePressed, 1);
-    input.method("is_mouse_released", inputIsMouseReleased, 1);
-    input.method("is_mouse_up", inputIsMouseUp, 1);
-    input.method("get_mouse_position", inputGetMousePosition, 0);
-    input.method("get_mouse_delta", inputGetMouseDelta, 0);
-    input.method("get_mouse_wheel_move", inputGetMouseWheelMove, 0);
-    zen::ObjClass* inputClass = input.persistent(true).constructable(false).end();
-    vm->def_global("Input", vm->make_instance(inputClass));
+    vm->def_native("key_down", inputIsKeyDown, 1);
+    vm->def_native("key_pressed", inputIsKeyPressed, 1);
+    vm->def_native("key_released", inputIsKeyReleased, 1);
+    vm->def_native("key_up", inputIsKeyUp, 1);
+    vm->def_native("mouse_down", inputIsMouseDown, 1);
+    vm->def_native("mouse_pressed", inputIsMousePressed, 1);
+    vm->def_native("mouse_released", inputIsMouseReleased, 1);
+    vm->def_native("mouse_up", inputIsMouseUp, 1);
+    vm->def_native("mouse_position", inputGetMousePosition, 0);
+    vm->def_native("mouse_delta", inputGetMouseDelta, 0);
+    vm->def_native("mouse_wheel_move", inputGetMouseWheelMove, 0);
 
     const struct
     {

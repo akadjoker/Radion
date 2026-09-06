@@ -38,6 +38,7 @@ private:
         Cube,
         Sphere,
         Plane,
+        WallPlane,
         Cylinder,
         Cone,
         Capsule,
@@ -127,6 +128,12 @@ private:
     void drawRagdollComponent(GameObject& object, class Ragdoll& ragdoll);
     void drawRagdollPart(GameObject& object, class Ragdoll& ragdoll, Physics::RagdollPart part);
     void drawSoftBodyComponent(class SoftBody& softBody);
+    void drawVehicleComponent(GameObject& object, class Vehicle& vehicle);
+    void drawVehicleWheel(class Vehicle& vehicle, u32 index, s32& removeIndex,
+                          s32& duplicateIndex);
+    void drawMotorcycleComponent(GameObject& object, class Motorcycle& motorcycle);
+    void drawMotorcycleWheel(class Motorcycle& motorcycle, bool front);
+    void drawSkidMarksComponent(GameObject& object, class SkidMarks& skidMarks);
     void drawFractureComponent(class Fracture& fracture);
     void drawMorphRendererComponent(class MorphRenderer& renderer);
     void drawTagAttachmentComponent(class TagAttachment& attachment);
@@ -138,6 +145,8 @@ private:
     void drawParticleEffectComponent(class ParticleEffect& effect);
     void drawParticleEmitterComponent(class ParticleEmitter& emitter);
     void drawOceanComponent(class Ocean& ocean);
+    void drawWaterComponent(GameObject& object, class Water& water);
+    void drawMirrorComponent(GameObject& object, class Mirror& mirror);
     void drawVoxelWorldComponent(class VoxelWorldComponent& voxelWorld);
     void drawGrassComponent(class Grass& grass);
     void drawHairComponent(class Hair& hair);
@@ -178,13 +187,19 @@ private:
     // every clip, since only one is being edited at a time.
     char mAnimationEventName[64] = "";
     f32 mAnimationEventTime = 0.0f;
-    // The path field's own edit buffer, refreshed from scriptPath() whenever
-    // the selected object's ZenBehaviour changes - otherwise every keystroke
-    // fights the field back to whatever loadFile() last reported.
+    // One path edit buffer per ZenBehaviour of the selected object, seeded
+    // from scriptPath() the first time each is drawn - otherwise every
+    // keystroke fights the field back to whatever loadFile() last reported.
+    struct ZenScriptPathEdit
+    {
+        u32 componentId = 0;
+        std::string path;
+    };
     u64 mZenBehaviourObjectId = 0;
-    char mZenScriptPathBuffer[256] = "";
+    std::vector<ZenScriptPathEdit> mZenScriptPathEdits;
     ImGuiFileDialog mZenScriptDialog;
     u64 mZenScriptDialogTarget = 0;
+    u32 mZenScriptDialogComponent = 0;
     // Set by "Create" on failure and shown inline - createAnimator() only
     // ever logged before, so a failure looked exactly like nothing having
     // happened at all.

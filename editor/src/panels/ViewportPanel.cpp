@@ -933,14 +933,19 @@ void ViewportPanel::onImGui()
     // Settings' defaulted on) meant Settings could show Enabled checked and
     // nothing would happen until this button was also found and clicked.
     bool& postProcessEnabled = app().engine().postProcess().enabled;
-    if (postProcessEnabled)
+    // Taken before the button, which toggles it: reading the live flag again
+    // after the click would pop on the frame it turned on and skip the pop on
+    // the frame it turned off, which is the "too many times"/"missing"
+    // PopStyleColor pair.
+    const bool postProcessActive = postProcessEnabled;
+    if (postProcessActive)
         ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
     if (ImGui::Button(ICON_MDI_IMAGE_FILTER_HDR))
         postProcessEnabled = !postProcessEnabled;
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Post Process (bloom, tone mapping, SSAO, ...) - same switch as "
                           "Settings > Post Process > Enabled.");
-    if (postProcessEnabled)
+    if (postProcessActive)
         ImGui::PopStyleColor();
     ImGui::Dummy(ImVec2(0.0f, 4.0f));
     ImGui::Separator();
@@ -1055,6 +1060,9 @@ void ViewportPanel::onImGui()
         app().scene().debugDrawPhysicsContacts();
     if (live && app().engine().debugShowPhysicsJoints)
         app().scene().debugDrawPhysicsJoints();
+    if (live && (app().engine().debugShowVehicleWheels || app().engine().debugShowVehicleContacts))
+        app().scene().debugDrawVehicles(app().engine().debugShowVehicleWheels,
+                                        app().engine().debugShowVehicleContacts);
     if (live && app().engine().debugShowAIObstacles)
         app().scene().debugDrawObstacles();
     if (live && app().engine().debugShowAIAgents)
@@ -1282,6 +1290,7 @@ void ViewportPanel::onImGui()
     mEditorProjection = view.projection;
     if (mOutput.valid())
     {
+        app().publishViewportOutput(mOutput);
         const u32 nativeId = app().engine().getGPU().nativeTextureId(mOutput.color);
         const ImVec2 imageMin = ImGui::GetCursorScreenPos();
         ImGui::Image(static_cast<ImTextureID>(static_cast<uintptr_t>(nativeId)), size,
@@ -1734,6 +1743,24 @@ void ViewportPanel::onImGui()
                                                          forest->speciesCount() - 1);
                             app().recordUndo();
                             if (forest->plant(local, species))
+                                app().markDirty();
+                        }
+                    }
+                    else if (vegetationMode == EditorApplication::VegetationPlacementMode::TreeErase)
+                    {
+                        if (Forest* forest = selectedObject->getComponent<Forest>())
+                        {
+                            app().recordUndo();
+                            if (forest->erase(local, app().vegetationPlacementRadius()) > 0)
+                                app().markDirty();
+                        }
+                    }
+                    else if (vegetationMode == EditorApplication::VegetationPlacementMode::GrassErase)
+                    {
+                        if (Grass* grass = selectedObject->getComponent<Grass>())
+                        {
+                            app().recordUndo();
+                            if (grass->erase(local, app().vegetationPlacementRadius()) > 0)
                                 app().markDirty();
                         }
                     }

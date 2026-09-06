@@ -31,6 +31,14 @@ static bool classDefinesAnyHook(zen::VM& vm, zen::ObjClass* klass)
            classDefinesSlot(klass, vm.intern_selector("on_event", 8));
 }
 
+static bool derivesFromScriptComponent(zen::ObjClass* klass)
+{
+    for (zen::ObjClass* base = klass ? klass->parent : nullptr; base; base = base->parent)
+        if (base->name && std::strcmp(base->name->chars, "ScriptComponent") == 0)
+            return true;
+    return false;
+}
+
 // A global slot belongs to the script that was just compiled if it did not
 // exist before the run, or if it did and now holds a different class object.
 // Counting only slots past the old num_globals() would miss a recompile: the
@@ -62,7 +70,7 @@ static zen::ObjClass* pickBehaviourClass(zen::VM& vm, const std::vector<zen::Val
             if (!zen::is_class(value) || !isNewOrRebuiltClass(before, i, zen::as_class(value)))
                 continue;
             const char* name = vm.global_name(i);
-            if (name && hintName == name)
+            if (name && hintName == name && derivesFromScriptComponent(zen::as_class(value)))
                 return zen::as_class(value);
         }
     }
@@ -72,7 +80,8 @@ static zen::ObjClass* pickBehaviourClass(zen::VM& vm, const std::vector<zen::Val
         const zen::Value value = vm.get_global(i);
         if (!zen::is_class(value) || !isNewOrRebuiltClass(before, i, zen::as_class(value)))
             continue;
-        if (classDefinesAnyHook(vm, zen::as_class(value)))
+        if (derivesFromScriptComponent(zen::as_class(value)) &&
+            classDefinesAnyHook(vm, zen::as_class(value)))
             return zen::as_class(value);
     }
 
@@ -260,7 +269,9 @@ ScriptCache::Entry* ScriptCache::buildEntry(const std::string& key, bool isFile,
     zen::ObjClass* klass = pickBehaviourClass(vm, before, hintName);
     if (!klass)
     {
-        outError = "zen: no behaviour class (on_start/on_update/on_destroy) found in script";
+        outError = "zen: no behaviour class found - a script class must derive from "
+                   "ScriptComponent (class Foo(ScriptComponent):) and define at least one of "
+                   "on_start/on_update/on_destroy/on_collision/on_event";
         return nullptr;
     }
 

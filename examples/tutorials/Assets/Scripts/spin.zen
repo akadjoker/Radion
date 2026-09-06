@@ -1,4 +1,4 @@
-class Spin:
+class Spin(ScriptComponent):
     speed = 60.0
 
     def on_update(self, dt):

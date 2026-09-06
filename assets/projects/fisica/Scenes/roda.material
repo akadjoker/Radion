@@ -1,0 +1,11 @@
+material "GDLM3_Reifen"
+{
+    flags [CastShadow, ReceiveShadow, Lit]
+
+    properties
+    {
+        baseColor (0.0980392, 0.0980392, 0.0980392, 1)
+        custom1 (0, 0.05, 0, 0)
+    }
+}
+

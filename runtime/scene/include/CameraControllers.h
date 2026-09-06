@@ -149,7 +149,11 @@ private:
     friend class GameObject;
 
     Orbit();
-    void onUpdate(f32 deltaTime) override;
+    // Late, not ordinary update: the target's pose is only final after the
+    // physics step, and reading it before leaves the camera a frame behind
+    // whatever it follows - which reads as the followed object juddering on
+    // screen while it is perfectly steady in the world.
+    void onLateUpdate(f32 deltaTime) override;
     glm::vec3 currentTarget() const;
     void clampDistance();
 
@@ -206,7 +210,7 @@ private:
     friend class GameObject;
 
     Maya();
-    void onUpdate(f32 deltaTime) override;
+    void onLateUpdate(f32 deltaTime) override;
     glm::vec3 currentTarget() const;
     void clampDistance();
 
@@ -278,7 +282,7 @@ private:
     friend class GameObject;
 
     ThirdPerson();
-    void onUpdate(f32 deltaTime) override;
+    void onLateUpdate(f32 deltaTime) override;
     glm::vec3 desiredPosition() const;
     glm::vec3 aimPoint() const;
     // Pulls `desired` back toward `anchor` when the sphere swept between them

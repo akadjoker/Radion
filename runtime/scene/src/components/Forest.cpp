@@ -416,6 +416,30 @@ u32 Forest::paint(const glm::vec3& centre, f32 radius, u32 count)
     return planted;
 }
 
+u32 Forest::erase(const glm::vec3& centre, f32 radius)
+{
+    if (mInstances.empty() || radius <= 0.0f)
+        return 0;
+
+    const f32 radiusSquared = radius * radius;
+    u32 removed = 0;
+    for (usize i = 0; i < mInstances.size();)
+    {
+        const glm::vec3& position = mInstances[i].position;
+        if (glm::dot(position - centre, position - centre) <= radiusSquared)
+        {
+            mInstances[i] = mInstances.back();
+            mInstances.pop_back();
+            ++removed;
+        }
+        else
+        {
+            ++i;
+        }
+    }
+    return removed;
+}
+
 void Forest::clear()
 {
     mInstances.clear();

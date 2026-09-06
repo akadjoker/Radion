@@ -1,6 +1,6 @@
 import math
 
-class Conductor:
+class Conductor(ScriptComponent):
     spin_speed = 90.0
     bob_height = 0.6
     bob_speed = 2.0

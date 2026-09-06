@@ -6,7 +6,7 @@ STATE_FIGHTING = 1
 STATE_RETREATING = 2
 STATE_DEAD = 3
 
-class Player:
+class Player(ScriptComponent):
     sight_range = 12.0
     fire_range = 10.0
     fire_cooldown = 0.35

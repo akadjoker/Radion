@@ -222,8 +222,9 @@ void testInverseKinematics()
     CHECK(std::isfinite(stretched.x) && std::isfinite(stretched.y) && std::isfinite(stretched.z));
     CHECK(near(glm::length(stretched), 2.0f, 0.01f)); // still two units of bone
 
-    // A target exactly on the joint has no direction to rotate along: it must
-    // bail rather than normalise a zero vector.
+    // A target exactly on the joint gives that joint no direction to rotate
+    // along: it must skip the singular link rather than normalise a zero
+    // vector.
     skeleton.bindPose(localPose);
     skeleton.evaluate(localPose, globalPose, palette);
     chain.target = glm::vec3(0.0f, 1.0f, 0.0f); // the mid joint itself
@@ -250,6 +251,14 @@ void testInverseKinematics()
         CHECK(glm::length(bone) < 3.0f); // no joint flew off
     }
 
+    // A leg-aligned target must bend a completely straight two-bone chain
+    // without requiring the user to seed the knee by hand first.
+    skeleton.bindPose(localPose);
+    skeleton.evaluate(localPose, globalPose, palette);
+    chain.target = glm::vec3(0.0f, 1.0f, 1.0f);
+    IKSolver::solve(skeleton, chain, glm::mat4(1.0f), localPose, globalPose);
+    CHECK(glm::distance(glm::vec3(globalPose[2][3]), chain.target) < 0.1f);
+
     // inverted() is the reference's knee_bending < 0 case: min and max swap,
     // nothing negates.
     const IKConstraint knee = IKConstraint::knee();
@@ -268,6 +277,195 @@ void testInverseKinematics()
     IKSolver::solve(skeleton, empty, glm::mat4(1.0f), localPose, globalPose);
     for (u32 i = 0; i < skeleton.boneCount(); ++i)
         CHECK(near(localPose[i].position, untouched[i].position));
+
+    // A zero cross product has two very different meanings. Opposite
+    // directions need a 180-degree turn; treating them as "already aligned"
+    // leaves the chain frozen in its starting pose.
+    Skeleton oneLink;
+    CHECK(oneLink.addBone("root", -1, glm::mat4(1.0f), glm::mat4(1.0f)));
+    const glm::mat4 oneStep =
+        glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+    CHECK(oneLink.addBone("tip", 0, oneStep, glm::inverse(oneStep)));
+    CHECK(oneLink.finalize());
+    oneLink.bindPose(localPose);
+    oneLink.evaluate(localPose, globalPose, palette);
+    chain = IKChain();
+    chain.tipBone = 1;
+    chain.length = 1;
+    chain.iterations = 1;
+    chain.target = glm::vec3(0.0f, -1.0f, 0.0f);
+    IKSolver::solve(oneLink, chain, glm::mat4(1.0f), localPose, globalPose);
+    CHECK(near(glm::vec3(globalPose[1][3]), chain.target, 0.001f));
+
+    // An aligned distal link must not end the whole walk. Here the tip and
+    // target point in the same direction from "mid", but rotating the root
+    // still gets the end effector closer. This is the usual leg/arm failure
+    // where the knee/wrist silently prevents the hip/shoulder from running.
+    Skeleton bent;
+    CHECK(bent.addBone("root", -1, glm::mat4(1.0f), glm::mat4(1.0f)));
+    const glm::mat4 alongX =
+        glm::translate(glm::mat4(1.0f), glm::vec3(1.0f, 0.0f, 0.0f));
+    const glm::mat4 alongY =
+        glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 1.0f, 0.0f));
+    CHECK(bent.addBone("mid", 0, alongX, glm::inverse(alongX)));
+    CHECK(bent.addBone("tip", 1, alongY, glm::inverse(alongX * alongY)));
+    CHECK(bent.finalize());
+    bent.bindPose(localPose);
+    bent.evaluate(localPose, globalPose, palette);
+    chain = IKChain();
+    chain.tipBone = 2;
+    chain.length = 2;
+    chain.iterations = 1;
+    chain.target = glm::vec3(1.0f, 1.5f, 0.0f);
+    const f32 distanceBefore = glm::distance(glm::vec3(globalPose[2][3]), chain.target);
+    IKSolver::solve(bent, chain, glm::mat4(1.0f), localPose, globalPose);
+    CHECK(glm::distance(glm::vec3(globalPose[2][3]), chain.target) < distanceBefore);
+
+    // A small foot movement must keep the knee on the side chosen by the
+    // source pose. Without an explicit bend plane, the old constrained CCD
+    // could snap to the mirrored solution or twist out of plane.
+    Skeleton preferredBend;
+    CHECK(preferredBend.addBone("root", -1, glm::mat4(1.0f), glm::mat4(1.0f)));
+    const glm::mat4 upperBent =
+        glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 1.0f, 0.05f));
+    const glm::mat4 lowerBent =
+        glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 1.0f, -0.05f));
+    CHECK(preferredBend.addBone("joint", 0, upperBent, glm::inverse(upperBent)));
+    CHECK(preferredBend.addBone("tip", 1, lowerBent,
+                                glm::inverse(upperBent * lowerBent)));
+    CHECK(preferredBend.finalize());
+    preferredBend.bindPose(localPose);
+    preferredBend.evaluate(localPose, globalPose, palette);
+    chain = IKChain();
+    chain.tipBone = 2;
+    chain.length = 2;
+    chain.target = glm::vec3(0.0f, 1.85f, 0.15f);
+    IKSolver::solve(preferredBend, chain, glm::mat4(1.0f), localPose, globalPose);
+    CHECK(glm::distance(glm::vec3(globalPose[2][3]), chain.target) < 0.001f);
+    CHECK(glm::vec3(globalPose[1][3]).z > 0.0f);
+
+    // IK targets are authored in world space. Translation, rotation and
+    // scale on the owning object must all be removed exactly once before CCD
+    // compares them with the skeleton's model-space global pose.
+    skeleton = Skeleton();
+    buildIKTestSkeleton(skeleton);
+    skeleton.bindPose(localPose);
+    skeleton.evaluate(localPose, globalPose, palette);
+    chain = IKChain();
+    chain.tipBone = 2;
+    chain.length = 2;
+    chain.iterations = 32;
+    const glm::mat4 owner =
+        glm::translate(glm::mat4(1.0f), glm::vec3(4.0f, -2.0f, 7.0f)) *
+        glm::mat4_cast(glm::angleAxis(glm::radians(37.0f), glm::normalize(glm::vec3(1, 2, 3)))) *
+        glm::scale(glm::mat4(1.0f), glm::vec3(1.5f));
+    const glm::vec3 modelTarget(2.0f, 0.0f, 0.0f);
+    chain.target = glm::vec3(owner * glm::vec4(modelTarget, 1.0f));
+    IKSolver::solve(skeleton, chain, owner, localPose, globalPose);
+    CHECK(glm::distance(glm::vec3(globalPose[2][3]), modelTarget) < 0.05f);
+
+    // Regression fixture for the rig that exposed the bad DirectXMath port:
+    // moving funnyGuy's foot slightly up/forward must reach the target from
+    // bind pose without manually rotating the thigh or knee first.
+    Skeleton funnyGuy;
+    CHECK(RadionSkeletonIO::loadSkeleton(
+        RADION_TEST_ASSET_DIR "/projects/fisica/Assets/funnyGuy.rskel", funnyGuy));
+    const s32 rightHip = funnyGuy.findBone("mixamorig:RightUpLeg");
+    const s32 rightKnee = funnyGuy.findBone("mixamorig:RightLeg");
+    const s32 rightFoot = funnyGuy.findBone("mixamorig:RightFoot");
+    CHECK(rightHip >= 0 && rightKnee >= 0 && rightFoot >= 0);
+    funnyGuy.bindPose(localPose);
+    const std::vector<LocalPose> funnyBindPose = localPose;
+    funnyGuy.evaluate(localPose, globalPose, palette);
+    const glm::vec3 footBefore = glm::vec3(globalPose[static_cast<usize>(rightFoot)][3]);
+    chain = IKChain();
+    chain.tipBone = rightFoot;
+    chain.length = 2;
+    chain.target = footBefore + glm::vec3(0.0f, 0.05f, 0.10f);
+    CHECK(chain.applyHumanoidConstraints(funnyGuy) == 2);
+    IKSolver::solve(funnyGuy, chain, glm::mat4(1.0f), localPose, globalPose);
+    CHECK(glm::distance(glm::vec3(globalPose[static_cast<usize>(rightFoot)][3]), chain.target) <
+          0.01f);
+    const f32 hipRotation =
+        2.0f * std::acos(glm::clamp(glm::abs(glm::dot(
+                                     funnyBindPose[static_cast<usize>(rightHip)].rotation,
+                                     localPose[static_cast<usize>(rightHip)].rotation)),
+                                 0.0f, 1.0f));
+    CHECK(hipRotation < glm::half_pi<f32>()); // a small drag must not flip the thigh
+
+    // The same rig has perfectly straight T-pose arms, so geometry alone
+    // cannot tell the solver which elbow plane to choose. The humanoid elbow
+    // hinge must make equivalent hand drags produce mirrored, stable bends.
+    const s32 leftElbow = funnyGuy.findBone("mixamorig:LeftForeArm");
+    const s32 leftHand = funnyGuy.findBone("mixamorig:LeftHand");
+    const s32 rightElbow = funnyGuy.findBone("mixamorig:RightForeArm");
+    const s32 rightHand = funnyGuy.findBone("mixamorig:RightHand");
+    CHECK(leftElbow >= 0 && leftHand >= 0 && rightElbow >= 0 && rightHand >= 0);
+
+    localPose = funnyBindPose;
+    funnyGuy.evaluate(localPose, globalPose, palette);
+    chain = IKChain();
+    chain.tipBone = leftHand;
+    chain.length = 2;
+    chain.target = glm::vec3(globalPose[static_cast<usize>(leftHand)][3]) +
+                   glm::vec3(-0.08f, -0.08f, 0.05f);
+    CHECK(chain.applyHumanoidConstraints(funnyGuy) == 1);
+    IKSolver::solve(funnyGuy, chain, glm::mat4(1.0f), localPose, globalPose);
+    CHECK(glm::distance(glm::vec3(globalPose[static_cast<usize>(leftHand)][3]), chain.target) <
+          0.01f);
+    const glm::vec3 solvedLeftElbow =
+        glm::vec3(globalPose[static_cast<usize>(leftElbow)][3]);
+
+    localPose = funnyBindPose;
+    funnyGuy.evaluate(localPose, globalPose, palette);
+    chain = IKChain();
+    chain.tipBone = rightHand;
+    chain.length = 2;
+    chain.target = glm::vec3(globalPose[static_cast<usize>(rightHand)][3]) +
+                   glm::vec3(0.08f, -0.08f, 0.05f);
+    CHECK(chain.applyHumanoidConstraints(funnyGuy) == 1);
+    IKSolver::solve(funnyGuy, chain, glm::mat4(1.0f), localPose, globalPose);
+    CHECK(glm::distance(glm::vec3(globalPose[static_cast<usize>(rightHand)][3]), chain.target) <
+          0.01f);
+    const glm::vec3 solvedRightElbow =
+        glm::vec3(globalPose[static_cast<usize>(rightElbow)][3]);
+    CHECK(glm::abs(solvedLeftElbow.x + solvedRightElbow.x) < 0.01f);
+    CHECK(glm::abs(solvedLeftElbow.y - solvedRightElbow.y) < 0.01f);
+    CHECK(glm::abs(solvedLeftElbow.z - solvedRightElbow.z) < 0.01f);
+
+    // Wicked rebuilds the animated transforms before every IK pass. Pose
+    // editing has no animation sampling, so Animator must preserve its own
+    // unsolved source pose instead of feeding the previous IK result back in
+    // and accumulating constrained rotation every frame.
+    Skeleton persistentSkeleton;
+    buildIKTestSkeleton(persistentSkeleton);
+    const AnimationSetHandle persistentSet = Animations().create(persistentSkeleton, {});
+    Scene persistentScene;
+    GameObject* persistentObject = persistentScene.createGameObject("persistent IK");
+    Animator* persistentAnimator = persistentObject->addComponent<Animator>();
+    persistentAnimator->bind(persistentSet);
+    persistentAnimator->setPoseEditMode(true);
+    IKChain persistentChain;
+    persistentChain.tipBone = 2;
+    persistentChain.length = 2;
+    persistentChain.iterations = 10;
+    persistentChain.target = glm::vec3(20.0f, -10.0f, 30.0f); // deliberately unreachable
+    persistentChain.constraints[0] = IKConstraint::knee();
+    persistentChain.constraints[1] = IKConstraint::thigh();
+    persistentAnimator->addIKChain(persistentChain);
+    persistentAnimator->update(0.0f);
+    const std::vector<LocalPose> firstSolvedPose = persistentAnimator->localPose();
+    for (u32 frame = 0; frame < 120; ++frame)
+        persistentAnimator->update(1.0f / 60.0f);
+    CHECK(firstSolvedPose.size() == persistentAnimator->localPose().size());
+    for (usize bone = 0; bone < firstSolvedPose.size(); ++bone)
+    {
+        CHECK(near(firstSolvedPose[bone].position,
+                   persistentAnimator->localPose()[bone].position, 0.001f));
+        CHECK(glm::abs(glm::dot(firstSolvedPose[bone].rotation,
+                                persistentAnimator->localPose()[bone].rotation)) > 0.999f);
+    }
+    CHECK(Animations().destroy(persistentSet));
 }
 
 void testAnimatedPlayers()

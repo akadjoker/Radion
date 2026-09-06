@@ -110,6 +110,9 @@ bool EditorSettings::load(const std::string& filename)
     readBool(root, "showPhysicsShapes", showPhysicsShapes);
     readBool(root, "showPhysicsContacts", showPhysicsContacts);
     readBool(root, "showPhysicsJoints", showPhysicsJoints);
+    readBool(root, "debugDrawInGame", debugDrawInGame);
+    readBool(root, "showVehicleWheels", showVehicleWheels);
+    readBool(root, "showVehicleContacts", showVehicleContacts);
     readBool(root, "showAIObstacles", showAIObstacles);
     readBool(root, "showAIContainment", showAIContainment);
     readBool(root, "showAIAgents", showAIAgents);
@@ -180,6 +183,9 @@ bool EditorSettings::save(const std::string& filename) const
     root["showPhysicsShapes"] = showPhysicsShapes;
     root["showPhysicsContacts"] = showPhysicsContacts;
     root["showPhysicsJoints"] = showPhysicsJoints;
+    root["debugDrawInGame"] = debugDrawInGame;
+    root["showVehicleWheels"] = showVehicleWheels;
+    root["showVehicleContacts"] = showVehicleContacts;
     root["showAIObstacles"] = showAIObstacles;
     root["showAIContainment"] = showAIContainment;
     root["showAIAgents"] = showAIAgents;

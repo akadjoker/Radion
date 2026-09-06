@@ -405,7 +405,9 @@ bool C3DSImporter::import(const std::string& filename, ByteArray& data, FileSyst
         if (defaultSlot == 0xFFFFFFFFu)
         {
             defaultSlot = static_cast<u32>(outMaterials.size());
-            outMaterials.push_back(OutMaterial());
+            OutMaterial out;
+            out.name = "Default";
+            outMaterials.push_back(out);
         }
         return defaultSlot;
     };

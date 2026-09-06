@@ -241,6 +241,8 @@ void RigidBody::moveFrom(RigidBody& other) noexcept
     mAngularDamping = other.mAngularDamping;
     mPosition = other.mPosition;
     mOrientation = other.mOrientation;
+    mPreviousPosition = other.mPreviousPosition;
+    mPreviousRotation = other.mPreviousRotation;
     mVelocity = other.mVelocity;
     mAngularVelocity = other.mAngularVelocity;
     mAcceleration = other.mAcceleration;
@@ -346,6 +348,7 @@ void RigidBody::setInverseMass(f32 inverseMass)
     mDynamicInverseMass = inverseMass;
     if (mBodyType == BodyType::Dynamic)
         mInverseMass = inverseMass;
+    refreshInertiaFromShape();
 }
 
 void RigidBody::setInertiaTensor(const glm::mat3& inertiaTensor)
@@ -370,6 +373,7 @@ glm::mat3 RigidBody::inertiaTensor() const
 
 void RigidBody::setInverseInertiaTensor(const glm::mat3& inverseInertiaTensor)
 {
+    mInertiaOverridden = true;
     mDynamicInverseInertiaTensor = inverseInertiaTensor;
     if (mBodyType == BodyType::Dynamic)
     {
@@ -724,6 +728,12 @@ void RigidBody::pushOwnerPose()
     mSyncedRotation = object->globalRotation();
     setPosition(mSyncedPosition);
     setOrientation(mSyncedRotation);
+    // The body just jumped to wherever the object/editor put it - a real
+    // teleport, not a step's worth of motion. Previous has to jump with it,
+    // or the next pullBodyPose() interpolates from a pose the body was
+    // never actually at and the object visibly slides in from the old spot.
+    mPreviousPosition = mPosition;
+    mPreviousRotation = mOrientation;
     if (mBodyType == BodyType::Static && mScene)
         mScene->markStaticBroadphaseDirty();
 }
@@ -740,13 +750,53 @@ bool RigidBody::ownerMoved() const
     return alignment < 1.0f - kPoseSyncEpsilon;
 }
 
-void RigidBody::pullBodyPose()
+void RigidBody::capturePreviousPose()
+{
+    mPreviousPosition = mPosition;
+    mPreviousRotation = mOrientation;
+}
+
+// alpha == 1.0f has to fall through to exactly position()/orientation()/
+// transform(), byte for byte, so interpolation switched off (or a step that
+// consumed the whole accumulator) is identical to the pre-interpolation
+// behaviour. glm::mix and glm::slerp both already reduce to their second
+// operand at alpha 1, but the branch also skips the interpolation work
+// entirely on what is by far the common case (every step but the last
+// fractional one runs at alpha == 1 the frame nothing else advances).
+glm::vec3 RigidBody::interpolatedPosition(f32 alpha) const
+{
+    return alpha >= 1.0f ? mPosition : glm::mix(mPreviousPosition, mPosition, alpha);
+}
+
+glm::quat RigidBody::interpolatedRotation(f32 alpha) const
+{
+    return alpha >= 1.0f ? mOrientation : glm::slerp(mPreviousRotation, mOrientation, alpha);
+}
+
+glm::mat4 RigidBody::interpolatedTransform(f32 alpha) const
+{
+    if (alpha >= 1.0f)
+        return mTransform;
+    glm::mat4 transform(glm::mat3_cast(interpolatedRotation(alpha)));
+    transform[3] = glm::vec4(interpolatedPosition(alpha), 1.0f);
+    return transform;
+}
+
+void RigidBody::pullBodyPose(f32 alpha)
 {
     GameObject* object = owner();
     if (!object)
         return;
-    object->setGlobalPosition(position());
-    object->setGlobalRotation(orientation());
+    object->setGlobalPosition(interpolatedPosition(alpha));
+    object->setGlobalRotation(interpolatedRotation(alpha));
+    // Synced against what was just WRITTEN to the object, not the body's own
+    // mPosition/mOrientation: ownerMoved() only ever asks "does the object's
+    // pose still match what physics itself put there", and with alpha < 1
+    // what physics put there is the interpolated pose, not mPosition. Syncing
+    // to mPosition instead would make every interpolated frame read back as
+    // "the user moved it" - the object is always at the interpolated pose,
+    // never at mPosition, while alpha stays below 1 - and pushOwnerPose()
+    // would teleport the simulation onto the visual pose every single frame.
     mSyncedPosition = object->globalPosition();
     mSyncedRotation = object->globalRotation();
 }
@@ -795,8 +845,39 @@ void RigidBody::rebuildOwnedShape()
 
 void RigidBody::notifyShapeChanged()
 {
+    refreshInertiaFromShape();
     if (mScene && mBodyType == BodyType::Static)
         mScene->markStaticBroadphaseDirty();
+}
+
+// The inverse tensor starts out as the identity, which is a 1 kg.m^2 body
+// about every axis. A chassis left at that spins under the wheels' lateral
+// impulses no matter what mass it was given, so a dynamic body with a shape
+// derives the real one here - the same Inertia::box(mass, extents) call a
+// hand-built body makes right after setMass().
+void RigidBody::refreshInertiaFromShape()
+{
+    if (mInertiaOverridden || mBodyType != BodyType::Dynamic || !mShape)
+        return;
+
+    const f32 bodyMass = mass();
+    if (!std::isfinite(bodyMass) || bodyMass <= 0.0f)
+        return;
+
+    const glm::mat3 tensor = mShape->inertia(bodyMass);
+    const f32 determinant = glm::determinant(tensor);
+    if (!std::isfinite(determinant) || std::abs(determinant) < 1e-12f)
+        return;
+
+    mDynamicInverseInertiaTensor = glm::inverse(tensor);
+    mInverseInertiaTensor = mDynamicInverseInertiaTensor;
+    calculateDerivedData();
+}
+
+void RigidBody::clearInertiaOverride()
+{
+    mInertiaOverridden = false;
+    refreshInertiaFromShape();
 }
 
 namespace

@@ -12,8 +12,7 @@
 namespace Radion
 {
 
-// Projected decals, the way Wicked shades them: a decal is not geometry, it
-// is a box and a matrix. Every lit fragment asks "am I inside this box?",
+// Projected decals: a decal is not geometry, it is a box and a matrix. Every lit fragment asks "am I inside this box?",
 // and if so blends the sampled texture into albedo/normal/surface before the
 // light loop runs - see ApplyDecals() in lit.frag.
 //

@@ -4,6 +4,7 @@
 #include "Component.h"
 #include "Mesh.h"
 
+#include <string>
 #include <vector>
 
 namespace Radion
@@ -22,6 +23,18 @@ public:
     void clearMaterialOverrides();
     const Material* materialOverrides() const;
     u32 materialOverrideCount() const;
+
+    // Creates an override at slot, copied from the mesh's own material, if
+    // none exists yet - a no-op once the slot is already overridden. What
+    // scripted material access builds on: mutating the mesh's shared material
+    // directly would change it for every object using that mesh, so a script
+    // is only ever handed an override to edit, never the mesh material itself.
+    void ensureMaterialOverride(u32 slot);
+
+    // Index into the mesh's own materials whose name matches, or -1. Checks
+    // the override first when one exists at that slot, since that is the
+    // material actually drawn there.
+    s32 findMaterialSlot(const std::string& name) const;
 
     // Whether a reflection capture may contain this object. True for
     // everything by default. Turning it off is what keeps a mirror out of the
@@ -50,9 +63,11 @@ private:
     friend class GameObject;
     friend class ManualMesh;
     friend class TiledTerrain;
+    friend class Water;
 
     explicit MeshRenderer(MeshHandle mesh = MeshHandle());
     void setGeneratedBy(Component* component);
+    void growMaterialOverrides(u32 slot);
 
     MeshHandle mMesh;
     std::vector<Material> mMaterialOverrides;

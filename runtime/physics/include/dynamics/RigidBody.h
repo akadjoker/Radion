@@ -140,6 +140,12 @@ public:
 
     // In BODY space. calculateDerivedData() rotates it into world space; the
     // world-space one is what the solver divides a torque by.
+    //
+    // Setting either of these by hand pins the tensor: it stops being derived
+    // from the shape and the mass, and stays exactly as given until
+    // clearInertiaOverride(). Left alone, a dynamic body recomputes it from
+    // shape()->inertia(mass()) whenever its shape or its mass changes, which
+    // is what keeps a 1200 kg chassis from spinning like a 1 kg one.
     void setInertiaTensor(const glm::mat3& inertiaTensor);
     glm::mat3 inertiaTensor() const;
     void setInverseInertiaTensor(const glm::mat3& inverseInertiaTensor);
@@ -150,6 +156,12 @@ public:
     const glm::mat3& inverseInertiaTensorWorld() const
     {
         return mInverseInertiaTensorWorld;
+    }
+    // Hands the tensor back to the shape, undoing a manual set.
+    void clearInertiaOverride();
+    bool hasInertiaOverride() const
+    {
+        return mInertiaOverridden;
     }
 
     // Per-second retention, applied as pow(damping, dt) so the result does
@@ -211,6 +223,18 @@ public:
     glm::vec3 pointToLocal(const glm::vec3& world) const;
     glm::vec3 directionToWorld(const glm::vec3& local) const;
     glm::vec3 directionToLocal(const glm::vec3& world) const;
+
+    // The pose pullBodyPose() would write to the owner GameObject at this
+    // alpha, without an owner or a write - for anything else that draws or
+    // positions itself off this body (a Vehicle's wheels, a Ragdoll part)
+    // and needs to agree with wherever the body actually ended up on
+    // screen. Same alpha convention as pullBodyPose(): 0 is the previous
+    // step's pose, 1 (or above) is exactly position()/orientation()/
+    // transform(), byte for byte - the simulation itself always reads the
+    // real pose through those three and never this one.
+    glm::vec3 interpolatedPosition(f32 alpha) const;
+    glm::quat interpolatedRotation(f32 alpha) const;
+    glm::mat4 interpolatedTransform(f32 alpha) const;
     // World-space velocity of a point attached to the body - v + w x r. What
     // a contact point is actually moving at, and the reason a spinning body
     // scrapes rather than slides.
@@ -427,9 +451,22 @@ private:
     bool simulating() const;
     void pushOwnerPose();
     bool ownerMoved() const;
-    void pullBodyPose();
+    // Snapshots position/orientation into mPreviousPosition/mPreviousRotation
+    // before this step's integrateVelocity() moves them - what pullBodyPose()
+    // interpolates from. Called by Scene for every simulated body, every
+    // step, so the previous pose is always this same step's start and never
+    // more than one step stale.
+    void capturePreviousPose();
+    // alpha is mPhysicsAccumulator / mFixedStep, in [0, 1): 0 is the previous
+    // step's pose, approaching 1 is the upcoming step's. Position lerps;
+    // orientation slerps, since a lerp between quaternions cuts the arc
+    // short and reads as the wrong angular speed. alpha == 1.0f collapses to
+    // exactly position()/orientation(), so this is also the path with
+    // interpolation switched off.
+    void pullBodyPose(f32 alpha);
     void rebuildOwnedShape();
     void notifyShapeChanged();
+    void refreshInertiaFromShape();
     // Same policy as Scene::addBody(): a Dynamic body cannot carry a concave
     // shape (Trimesh/Plane, at any depth inside a Compound), so rather than
     // reject the whole body it drops just the shape and logs where and why -
@@ -451,6 +488,15 @@ private:
     glm::quat mOrientation{1.0f, 0.0f, 0.0f, 0.0f};
     glm::vec3 mVelocity{0.0f};
     glm::vec3 mAngularVelocity{0.0f};
+
+    // This step's starting pose, captured by capturePreviousPose() before
+    // integrateVelocity() advances position()/orientation() - what
+    // pullBodyPose() interpolates from. Seeded to the current pose wherever
+    // the body's pose changes outside the integrator (pushOwnerPose(), and
+    // Scene::addBody() through it), so a body just placed or just dragged in
+    // the editor never interpolates from a pose it was never actually at.
+    glm::vec3 mPreviousPosition{0.0f};
+    glm::quat mPreviousRotation{1.0f, 0.0f, 0.0f, 0.0f};
 
     glm::vec3 mAcceleration{0.0f};
     glm::vec3 mLastFrameAcceleration{0.0f};
@@ -475,6 +521,7 @@ private:
 
     CollisionShape* mShape = nullptr;
     bool mOwnsShape = false;
+    bool mInertiaOverridden = false;
     RigidBodyShape mShapeKind = RigidBodyShape::None;
     f32 mRadius = 0.5f;
     glm::vec3 mHalfExtents{0.5f};

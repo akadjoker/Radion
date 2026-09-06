@@ -6,7 +6,9 @@
 #include "FileSystem.h"
 #include "RadionFormat.h"
 
+#include <cctype>
 #include <cstring>
+#include <initializer_list>
 #include <limits>
 
 #define GLM_ENABLE_EXPERIMENTAL
@@ -26,18 +28,41 @@ glm::quat nlerp(const glm::quat& from, glm::quat to, f32 amount)
     return glm::normalize(from * (1.0f - amount) + to * amount);
 }
 
-// Same "match by name suffix" convention Ragdoll::build() uses to find a
-// humanoid rig's Hips regardless of the exporter's own prefix
-// ("mixamorig:Hips", "Hips", ...).
-s32 findBoneBySuffix(const Skeleton& skeleton, const char* suffix)
+// Tail match on a bone name, case-insensitive, only across a name-part
+// boundary (":"/"_" or the start of the string) - what makes an armature
+// prefix like "mixamorig:" (or none at all) not matter, without also letting
+// "LeftArm" match inside some other bone's "...LeftArmTwist". The suffix is
+// always a whole part name including the side, never half of one:
+// "LeftUpLeg" matches "mixamorig:LeftUpLeg", while "UpLeg" does not, because
+// the character before it is then the "t" of "Left" rather than a boundary.
+bool boneNameEndsWith(const std::string& name, const char* suffix)
 {
     const usize suffixLength = std::strlen(suffix);
+    if (name.size() < suffixLength)
+        return false;
+    const usize offset = name.size() - suffixLength;
+    for (usize i = 0; i < suffixLength; ++i)
+        if (std::tolower(static_cast<unsigned char>(name[offset + i])) !=
+            std::tolower(static_cast<unsigned char>(suffix[i])))
+            return false;
+    return offset == 0 || name[offset - 1] == ':' || name[offset - 1] == '_';
+}
+
+s32 findBoneBySuffix(const Skeleton& skeleton, const char* suffix)
+{
     for (u32 i = 0; i < skeleton.boneCount(); ++i)
-    {
-        const std::string& name = skeleton.bone(i).name;
-        if (name.size() >= suffixLength &&
-            name.compare(name.size() - suffixLength, suffixLength, suffix) == 0)
+        if (boneNameEndsWith(skeleton.bone(i).name, suffix))
             return static_cast<s32>(i);
+    return -1;
+}
+
+s32 findBoneAnyOf(const Skeleton& skeleton, std::initializer_list<const char*> suffixes)
+{
+    for (const char* suffix : suffixes)
+    {
+        const s32 bone = findBoneBySuffix(skeleton, suffix);
+        if (bone >= 0)
+            return bone;
     }
     return -1;
 }
@@ -124,6 +149,96 @@ s32 Skeleton::findBone(const char* name) const
     return -1;
 }
 
+s32 Skeleton::humanoidBone(HumanoidBone role) const
+{
+    if (role >= HumanoidBone::Count)
+        return -1;
+    return mHumanoidBones[static_cast<usize>(role)];
+}
+
+HumanoidBone Skeleton::humanoidRole(s32 bone) const
+{
+    if (bone < 0)
+        return HumanoidBone::Count;
+    for (usize i = 0; i < static_cast<usize>(HumanoidBone::Count); ++i)
+        if (mHumanoidBones[i] == bone)
+            return static_cast<HumanoidBone>(i);
+    return HumanoidBone::Count;
+}
+
+bool Skeleton::isHumanoid() const
+{
+    return mHumanoidBones[static_cast<usize>(HumanoidBone::Hips)] >= 0 &&
+           mHumanoidBones[static_cast<usize>(HumanoidBone::Head)] >= 0 &&
+           mHumanoidBones[static_cast<usize>(HumanoidBone::LeftUpperLeg)] >= 0 &&
+           mHumanoidBones[static_cast<usize>(HumanoidBone::RightUpperLeg)] >= 0;
+}
+
+void Skeleton::resolveHumanoidBones()
+{
+    for (usize i = 0; i < static_cast<usize>(HumanoidBone::Count); ++i)
+        mHumanoidBones[i] = -1;
+
+    struct RoleSuffixes
+    {
+        HumanoidBone role;
+        std::initializer_list<const char*> suffixes;
+    };
+
+    // Every suffix is a whole part name: the side is part of what is matched,
+    // which is what keeps a left bone out of a right role on rigs that name
+    // the side as a prefix ("LeftUpLeg") as well as those that suffix it
+    // ("Leg_L").
+    static const RoleSuffixes kRoles[] = {
+        {HumanoidBone::Hips, {"Hips", "Pelvis"}},
+        {HumanoidBone::Spine, {"Spine2", "Spine1", "Spine", "Chest"}},
+        {HumanoidBone::Neck, {"Neck"}},
+        {HumanoidBone::Head, {"Head"}},
+        {HumanoidBone::LeftUpperArm, {"LeftArm", "LeftUpperArm", "UpperArm_L", "Arm_L"}},
+        {HumanoidBone::LeftLowerArm, {"LeftForeArm", "LeftLowerArm", "LowerArm_L", "ForeArm_L"}},
+        {HumanoidBone::LeftHand, {"LeftHand", "Hand_L"}},
+        {HumanoidBone::RightUpperArm, {"RightArm", "RightUpperArm", "UpperArm_R", "Arm_R"}},
+        {HumanoidBone::RightLowerArm, {"RightForeArm", "RightLowerArm", "LowerArm_R", "ForeArm_R"}},
+        {HumanoidBone::RightHand, {"RightHand", "Hand_R"}},
+        {HumanoidBone::LeftUpperLeg,
+         {"LeftUpLeg", "LeftUpperLeg", "LeftThigh", "UpLeg_L", "UpperLeg_L", "Thigh_L"}},
+        {HumanoidBone::LeftLowerLeg,
+         {"LeftLeg", "LeftLowerLeg", "LeftCalf", "LeftShin", "Leg_L", "LowerLeg_L", "Calf_L"}},
+        {HumanoidBone::LeftFoot, {"LeftFoot", "Foot_L"}},
+        {HumanoidBone::RightUpperLeg,
+         {"RightUpLeg", "RightUpperLeg", "RightThigh", "UpLeg_R", "UpperLeg_R", "Thigh_R"}},
+        {HumanoidBone::RightLowerLeg,
+         {"RightLeg", "RightLowerLeg", "RightCalf", "RightShin", "Leg_R", "LowerLeg_R", "Calf_R"}},
+        {HumanoidBone::RightFoot, {"RightFoot", "Foot_R"}},
+    };
+
+    for (const RoleSuffixes& entry : kRoles)
+        mHumanoidBones[static_cast<usize>(entry.role)] = findBoneAnyOf(*this, entry.suffixes);
+
+    // A rig whose upper and lower leg resolved to the same bone has matched
+    // one of them by half a name; neither is trustworthy, so drop the pair
+    // rather than constrain the wrong joint.
+    struct LegPair
+    {
+        HumanoidBone upper;
+        HumanoidBone lower;
+    };
+    static const LegPair kLegs[] = {
+        {HumanoidBone::LeftUpperLeg, HumanoidBone::LeftLowerLeg},
+        {HumanoidBone::RightUpperLeg, HumanoidBone::RightLowerLeg},
+    };
+    for (const LegPair& leg : kLegs)
+    {
+        s32& upper = mHumanoidBones[static_cast<usize>(leg.upper)];
+        s32& lower = mHumanoidBones[static_cast<usize>(leg.lower)];
+        if (upper >= 0 && upper == lower)
+        {
+            upper = -1;
+            lower = -1;
+        }
+    }
+}
+
 bool Skeleton::addBone(const std::string& name, s32 parent, const glm::mat4& bindLocal,
                        const glm::mat4& inverseBind)
 {
@@ -157,7 +272,10 @@ bool Skeleton::finalize()
             }
         }
     }
-    return mOrder.size() == mBones.size();
+    if (mOrder.size() != mBones.size())
+        return false;
+    resolveHumanoidBones();
+    return true;
 }
 
 void Skeleton::bindPose(std::vector<LocalPose>& pose) const
@@ -233,11 +351,207 @@ f32 angleBetweenNormals(const glm::vec3& a, const glm::vec3& b)
     return std::acos(glm::clamp(glm::dot(a, b), -1.0f, 1.0f));
 }
 
+glm::quat shortestArc(const glm::vec3& from, const glm::vec3& to)
+{
+    const glm::vec3 axis = glm::cross(from, to);
+    if (glm::dot(axis, axis) > 1e-12f)
+        return glm::normalize(
+            glm::angleAxis(angleBetweenNormals(from, to), glm::normalize(axis)));
+
+    if (glm::dot(from, to) >= 0.0f)
+        return glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+
+    // Anti-parallel vectors need a stable 180-degree axis. Choosing the
+    // least parallel basis keeps the cross product away from zero.
+    const glm::vec3 absolute = glm::abs(from);
+    const glm::vec3 basis =
+        absolute.x <= absolute.y && absolute.x <= absolute.z
+            ? glm::vec3(1.0f, 0.0f, 0.0f)
+            : (absolute.y <= absolute.z ? glm::vec3(0.0f, 1.0f, 0.0f)
+                                       : glm::vec3(0.0f, 0.0f, 1.0f));
+    return glm::normalize(
+        glm::angleAxis(glm::pi<f32>(), glm::normalize(glm::cross(from, basis))));
+}
+
+bool rotateBoneWorld(const Skeleton& skeleton, s32 bone, const glm::quat& delta,
+                     std::vector<LocalPose>& localPose, std::vector<glm::mat4>& globalPose)
+{
+    const glm::mat4& currentWorld = globalPose[static_cast<usize>(bone)];
+    glm::vec3 scale;
+    glm::quat rotation;
+    glm::vec3 translation;
+    glm::vec3 skew;
+    glm::vec4 perspective;
+    if (!glm::decompose(currentWorld, scale, rotation, translation, skew, perspective))
+        return false;
+
+    rotation = glm::normalize(delta * glm::normalize(rotation));
+    const glm::mat4 rotatedWorld = glm::translate(glm::mat4(1.0f), translation) *
+                                   glm::mat4_cast(rotation) *
+                                   glm::scale(glm::mat4(1.0f), scale);
+    const s32 parent = skeleton.bone(static_cast<u32>(bone)).parent;
+    const glm::mat4 local =
+        parent >= 0 ? glm::inverse(globalPose[static_cast<usize>(parent)]) * rotatedWorld
+                    : rotatedWorld;
+    LocalPose updated;
+    if (!decomposeLocal(local, updated))
+        return false;
+    localPose[static_cast<usize>(bone)] = updated;
+    globalPose[static_cast<usize>(bone)] = rotatedWorld;
+    return true;
+}
+
+// Analytic two-bone solve for limbs. Wicked's generic constrained CCD relies
+// on DirectXMath row-vector/quaternion conventions and only limits how much a
+// joint rotates per pass; it does not define a knee/elbow plane. Ported to a
+// persistent editor pose, that lets the joint choose either side and twist.
+// A two-bone limb has a closed-form answer: preserve the bend plane from the
+// source pose, place the middle joint with the cosine rule, then rotate the
+// root and middle joints exactly once.
+bool solveTwoBone(const Skeleton& skeleton, const IKChain& chain, const glm::vec3& target,
+                  std::vector<LocalPose>& localPose, std::vector<glm::mat4>& globalPose)
+{
+    if (chain.length != 2)
+        return false;
+
+    const s32 tip = chain.tipBone;
+    const s32 joint = skeleton.bone(static_cast<u32>(tip)).parent;
+    if (joint < 0)
+        return false;
+    const s32 root = skeleton.bone(static_cast<u32>(joint)).parent;
+    if (root < 0)
+        return false;
+
+    const glm::vec3 rootPosition = translationOf(globalPose[static_cast<usize>(root)]);
+    const glm::vec3 jointPosition = translationOf(globalPose[static_cast<usize>(joint)]);
+    const glm::vec3 tipPosition = translationOf(globalPose[static_cast<usize>(tip)]);
+    const glm::vec3 upper = jointPosition - rootPosition;
+    const glm::vec3 lower = tipPosition - jointPosition;
+    const f32 upperLength = glm::length(upper);
+    const f32 lowerLength = glm::length(lower);
+    if (upperLength <= 1e-6f || lowerLength <= 1e-6f)
+        return false;
+
+    glm::vec3 toTarget = target - rootPosition;
+    f32 targetDistance = glm::length(toTarget);
+    glm::vec3 targetDirection;
+    if (targetDistance > 1e-6f)
+        targetDirection = toTarget / targetDistance;
+    else
+    {
+        const glm::vec3 currentDirection = tipPosition - rootPosition;
+        if (glm::dot(currentDirection, currentDirection) <= 1e-12f)
+            return false;
+        targetDirection = glm::normalize(currentDirection);
+        targetDistance = 0.0f;
+    }
+
+    f32 minimumReach = glm::abs(upperLength - lowerLength) + 1e-5f;
+    const IKConstraint& knee = chain.constraints[0];
+    if (knee.enabled)
+    {
+        // Link zero is the knee/elbow. Its largest signed allowance is the
+        // maximum flexion away from a straight limb.
+        const glm::vec3 allowance =
+            glm::max(glm::abs(knee.minimum), glm::abs(knee.maximum));
+        const f32 maximumBend = glm::clamp(
+            glm::max(allowance.x, glm::max(allowance.y, allowance.z)), 0.0f,
+            glm::pi<f32>() - 1e-4f);
+        const f32 limitedReachSquared = upperLength * upperLength + lowerLength * lowerLength +
+                                        2.0f * upperLength * lowerLength * std::cos(maximumBend);
+        minimumReach = glm::max(minimumReach, std::sqrt(glm::max(0.0f, limitedReachSquared)));
+    }
+    const f32 maximumReach = upperLength + lowerLength - 1e-5f;
+    minimumReach = glm::min(minimumReach, maximumReach);
+    const f32 reach = glm::clamp(targetDistance, minimumReach, maximumReach);
+    const glm::vec3 effectiveTarget = rootPosition + targetDirection * reach;
+
+    // Preserve which side the knee/elbow occupied in the source pose. This
+    // is the missing pole direction in the old port and is what prevents a
+    // small foot drag from snapping the knee behind the character.
+    const glm::vec3 currentSpan = tipPosition - rootPosition;
+    const glm::vec3 currentDirection = glm::dot(currentSpan, currentSpan) > 1e-12f
+                                           ? glm::normalize(currentSpan)
+                                           : targetDirection;
+    const glm::vec3 currentBend = upper - currentDirection * glm::dot(upper, currentDirection);
+    glm::vec3 planeNormal = glm::cross(upper, lower);
+    planeNormal -= targetDirection * glm::dot(planeNormal, targetDirection);
+    if (glm::dot(planeNormal, planeNormal) <= 1e-10f)
+    {
+        // Perfectly straight limbs have no geometric plane. Prefer the axis
+        // enabled by the knee constraint, transformed from joint-local to
+        // pose space; otherwise choose a deterministic perpendicular.
+        glm::vec3 localAxis(1.0f, 0.0f, 0.0f);
+        u32 hingeAxis = 0;
+        if (knee.enabled)
+        {
+            const glm::vec3 allowance =
+                glm::max(glm::abs(knee.minimum), glm::abs(knee.maximum));
+            if (allowance.y > allowance.x && allowance.y >= allowance.z)
+            {
+                localAxis = glm::vec3(0.0f, 1.0f, 0.0f);
+                hingeAxis = 1;
+            }
+            else if (allowance.z > allowance.x && allowance.z > allowance.y)
+            {
+                localAxis = glm::vec3(0.0f, 0.0f, 1.0f);
+                hingeAxis = 2;
+            }
+        }
+        planeNormal = glm::mat3(globalPose[static_cast<usize>(joint)]) * localAxis;
+        if (knee.enabled && glm::abs(knee.minimum[static_cast<int>(hingeAxis)]) >
+                                glm::abs(knee.maximum[static_cast<int>(hingeAxis)]))
+            planeNormal = -planeNormal;
+        planeNormal -= targetDirection * glm::dot(planeNormal, targetDirection);
+        if (glm::dot(planeNormal, planeNormal) <= 1e-10f)
+            planeNormal = glm::cross(targetDirection,
+                                     glm::abs(targetDirection.x) < 0.8f
+                                         ? glm::vec3(1.0f, 0.0f, 0.0f)
+                                         : glm::vec3(0.0f, 1.0f, 0.0f));
+    }
+    planeNormal = glm::normalize(planeNormal);
+    glm::vec3 bendDirection = glm::normalize(glm::cross(targetDirection, planeNormal));
+    if (glm::dot(currentBend, currentBend) > 1e-10f &&
+        glm::dot(bendDirection, currentBend) < 0.0f)
+        bendDirection = -bendDirection;
+
+    const f32 distanceAlong =
+        (reach * reach + upperLength * upperLength - lowerLength * lowerLength) /
+        (2.0f * reach);
+    const f32 bendHeight =
+        std::sqrt(glm::max(0.0f, upperLength * upperLength - distanceAlong * distanceAlong));
+    const glm::vec3 desiredJoint =
+        rootPosition + targetDirection * distanceAlong + bendDirection * bendHeight;
+
+    const glm::quat rootDelta =
+        shortestArc(glm::normalize(upper), glm::normalize(desiredJoint - rootPosition));
+    if (!rotateBoneWorld(skeleton, root, rootDelta, localPose, globalPose))
+        return false;
+    globalPose[static_cast<usize>(joint)] =
+        globalPose[static_cast<usize>(root)] * composeLocal(localPose[static_cast<usize>(joint)]);
+    globalPose[static_cast<usize>(tip)] =
+        globalPose[static_cast<usize>(joint)] * composeLocal(localPose[static_cast<usize>(tip)]);
+
+    const glm::vec3 movedJoint = translationOf(globalPose[static_cast<usize>(joint)]);
+    const glm::vec3 movedTip = translationOf(globalPose[static_cast<usize>(tip)]);
+    const glm::vec3 movedLower = movedTip - movedJoint;
+    const glm::vec3 desiredLower = effectiveTarget - movedJoint;
+    if (glm::dot(movedLower, movedLower) <= 1e-12f ||
+        glm::dot(desiredLower, desiredLower) <= 1e-12f)
+        return true;
+    const glm::quat jointDelta =
+        shortestArc(glm::normalize(movedLower), glm::normalize(desiredLower));
+    if (!rotateBoneWorld(skeleton, joint, jointDelta, localPose, globalPose))
+        return true; // root was already solved; do not run CCD over it again
+    globalPose[static_cast<usize>(tip)] =
+        globalPose[static_cast<usize>(joint)] * composeLocal(localPose[static_cast<usize>(tip)]);
+    return true;
+}
+
 } // namespace
 
 IKConstraint IKConstraint::thigh()
 {
-    // wiScene.cpp:3486-3491, verbatim.
     IKConstraint constraint;
     constraint.enabled = true;
     constraint.minimum = glm::vec3(glm::pi<f32>() * 0.6f, glm::pi<f32>() * 0.1f,
@@ -249,12 +563,23 @@ IKConstraint IKConstraint::thigh()
 
 IKConstraint IKConstraint::knee()
 {
-    // wiScene.cpp:3492-3497, verbatim: zero on two axes is what makes a knee
-    // a hinge instead of a ball joint.
+    // Zero on two axes is what makes a knee a hinge instead of a ball joint.
     IKConstraint constraint;
     constraint.enabled = true;
     constraint.minimum = glm::vec3(0.0f);
     constraint.maximum = glm::vec3(glm::pi<f32>() * 0.8f, 0.0f, 0.0f);
+    return constraint;
+}
+
+IKConstraint IKConstraint::elbow()
+{
+    // Mixamo-style humanoids use local X as the forearm hinge. The two arms'
+    // local X axes are mirrored in bind pose, so the same positive allowance
+    // bends both elbows symmetrically instead of choosing an arbitrary plane.
+    IKConstraint constraint;
+    constraint.enabled = true;
+    constraint.minimum = glm::vec3(0.0f);
+    constraint.maximum = glm::vec3(glm::pi<f32>() * 0.85f, 0.0f, 0.0f);
     return constraint;
 }
 
@@ -264,6 +589,46 @@ IKConstraint IKConstraint::inverted() const
     flipped.minimum = maximum;
     flipped.maximum = minimum;
     return flipped;
+}
+
+u32 IKChain::applyHumanoidConstraints(const Skeleton& skeleton, bool kneeBendsBackwards)
+{
+    if (tipBone < 0 || static_cast<u32>(tipBone) >= skeleton.boneCount())
+        return 0;
+
+    u32 constrained = 0;
+    // The solver's own walk: link 0 rotates the tip's parent, link 1 its
+    // grandparent. The bone a link constrains is therefore the one being
+    // rotated, which is the bone whose role decides the limits.
+    s32 bone = skeleton.bone(static_cast<u32>(tipBone)).parent;
+    const u32 linkCount = glm::min(length, MaxLinks);
+    for (u32 link = 0; link < linkCount && bone >= 0; ++link)
+    {
+        switch (skeleton.humanoidRole(bone))
+        {
+        case HumanoidBone::LeftUpperLeg:
+        case HumanoidBone::RightUpperLeg:
+            constraints[link] = kneeBendsBackwards ? IKConstraint::thigh().inverted()
+                                                   : IKConstraint::thigh();
+            ++constrained;
+            break;
+        case HumanoidBone::LeftLowerLeg:
+        case HumanoidBone::RightLowerLeg:
+            constraints[link] = kneeBendsBackwards ? IKConstraint::knee().inverted()
+                                                   : IKConstraint::knee();
+            ++constrained;
+            break;
+        case HumanoidBone::LeftLowerArm:
+        case HumanoidBone::RightLowerArm:
+            constraints[link] = IKConstraint::elbow();
+            ++constrained;
+            break;
+        default:
+            break;
+        }
+        bone = skeleton.bone(static_cast<u32>(bone)).parent;
+    }
+    return constrained;
 }
 
 void IKSolver::solve(const Skeleton& skeleton, const IKChain& chain,
@@ -282,6 +647,9 @@ void IKSolver::solve(const Skeleton& skeleton, const IKChain& chain,
     // one conversion here rather than at every call site.
     const glm::mat4 toPoseSpace = glm::inverse(ownerTransform);
     const glm::vec3 target = glm::vec3(toPoseSpace * glm::vec4(chain.target, 1.0f));
+
+    if (solveTwoBone(skeleton, chain, target, localPose, globalPose))
+        return;
 
     const u32 linkCount = glm::min(chain.length, IKChain::MaxLinks);
     s32 stack[IKChain::MaxLinks] = {};
@@ -302,6 +670,7 @@ void IKSolver::solve(const Skeleton& skeleton, const IKChain& chain,
 
             const glm::mat4& parentWorld = globalPose[static_cast<usize>(parentBone)];
             const glm::vec3 parentPosition = translationOf(parentWorld);
+            const s32 grandParent = skeleton.bone(static_cast<u32>(parentBone)).parent;
 
             // The TIP, not the current child - CCD always aims the end
             // effector at the target, whichever link is being rotated.
@@ -311,7 +680,16 @@ void IKSolver::solve(const Skeleton& skeleton, const IKChain& chain,
             const glm::vec3 toTip = tipPosition - parentPosition;
             const glm::vec3 toTarget = target - parentPosition;
             if (glm::dot(toTip, toTip) <= 1e-12f || glm::dot(toTarget, toTarget) <= 1e-12f)
-                break; // the tip sits on the joint: no direction to rotate along
+            {
+                // This joint cannot help, but an ancestor still can. Breaking
+                // here used to abandon the whole CCD walk, so one singular
+                // link prevented the hip/shoulder above it from moving.
+                if (grandParent < 0)
+                    break;
+                childBone = parentBone;
+                parentBone = grandParent;
+                continue;
+            }
             const glm::vec3 directionToTip = glm::normalize(toTip);
             const glm::vec3 directionToTarget = glm::normalize(toTarget);
 
@@ -377,10 +755,29 @@ void IKSolver::solve(const Skeleton& skeleton, const IKChain& chain,
                 // direction onto the target direction.
                 const glm::vec3 axis = glm::cross(directionToTip, directionToTarget);
                 if (glm::dot(axis, axis) <= 1e-12f)
-                    break; // already aligned, or exactly opposed
-                rotation = glm::normalize(
-                    glm::angleAxis(angleBetweenNormals(directionToTip, directionToTarget),
-                                   glm::normalize(axis)));
+                {
+                    const f32 alignment = glm::dot(directionToTip, directionToTarget);
+                    if (alignment >= 0.0f)
+                    {
+                        // This link is already aimed correctly. CCD still has
+                        // to visit its ancestors: they may need to change the
+                        // distance to the target even when this direction is
+                        // exact.
+                        if (grandParent < 0)
+                            break;
+                        childBone = parentBone;
+                        parentBone = grandParent;
+                        continue;
+                    }
+
+                    rotation = shortestArc(directionToTip, directionToTarget);
+                }
+                else
+                {
+                    rotation = glm::normalize(
+                        glm::angleAxis(angleBetweenNormals(directionToTip, directionToTarget),
+                                       glm::normalize(axis)));
+                }
             }
 
             // Rotate the parent about its OWN position, keeping its
@@ -406,7 +803,6 @@ void IKSolver::solve(const Skeleton& skeleton, const IKChain& chain,
             // Back to local, against the grandparent - the reference's
             // MatrixTransform(inverse(parent_of_parent.world)) step, which it
             // skips when the parent is a root.
-            const s32 grandParent = skeleton.bone(static_cast<u32>(parentBone)).parent;
             const glm::mat4 newLocal =
                 grandParent >= 0
                     ? glm::inverse(globalPose[static_cast<usize>(grandParent)]) * rotatedWorld

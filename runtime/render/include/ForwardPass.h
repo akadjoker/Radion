@@ -71,6 +71,12 @@ private:
     // Trilinear/clamp, resolved once: bindFrameState() runs two or three
     // times a frame and AssetManager::getSampler is a linear scan.
     SamplerHandle mMirrorSampler;
+    // Which reflection plane mMirrorCameraBuffer/BindingMirrorReflection
+    // currently hold - see drawCategory()'s own rebind, keyed by a Mirror
+    // instance's RenderInstance::reflectionIndex. Reset to 0 in
+    // bindFrameState(), which is the plane its own unconditional bind just
+    // put there.
+    u32 mBoundMirrorIndex = 0;
     u32 mInstanceCapacity = 0;
     u32 mPaletteCapacity = 0;
     struct GPUInstance

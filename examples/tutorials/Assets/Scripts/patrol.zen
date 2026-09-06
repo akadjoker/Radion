@@ -1,6 +1,6 @@
 import math
 
-class Patrol:
+class Patrol(ScriptComponent):
     speed = 1.5
     distance = 3.0
     _time = 0.0

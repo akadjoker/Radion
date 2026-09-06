@@ -39,7 +39,7 @@ public:
     bool saveSpline(const std::string& path) const;
     bool loadSpline(const std::string& path, Scene& scene);
 
-    bool valid() const;
+    bool valid();
     MeshHandle mesh() const;
     u32 subdivisions() const;
     f32 textureRepeat() const;

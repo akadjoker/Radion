@@ -7,8 +7,10 @@ add_executable(radion_editor
     src/LightmapUnwrapJob.cpp
     src/EditorSettings.cpp
     src/MaterialEditor.cpp
+    src/MaterialEditSession.cpp
     src/Md2Loader.cpp
     src/Md3Loader.cpp
+    src/RigBuilder.cpp
     src/panels/HierarchyPanel.cpp
     src/panels/ViewportPanel.cpp
     src/panels/InspectorPanel.cpp
@@ -17,6 +19,7 @@ add_executable(radion_editor
     src/panels/DebugPanel.cpp
     src/panels/ProfilerPanel.cpp
     src/panels/AnimationPanel.cpp
+    src/panels/DopeSheetPanel.cpp
     src/panels/GamePanel.cpp
     src/panels/AssetsPanel.cpp
     src/panels/ScriptEditorPanel.cpp
@@ -25,6 +28,7 @@ add_executable(radion_editor
     src/panels/TilePainterPanel.cpp
     src/panels/VolumePanel.cpp
     src/panels/MaterialPanel.cpp
+    ${CMAKE_SOURCE_DIR}/vendor/imgui/widgets/ImDopeSheet.cpp
     ${CMAKE_SOURCE_DIR}/vendor/imgui/widgets/ImGuiFileDialog.cpp
     ${CMAKE_SOURCE_DIR}/vendor/imgui/widgets/ImGuizmo.cpp
     ${CMAKE_SOURCE_DIR}/vendor/imgui/imgui_stdlib.cpp

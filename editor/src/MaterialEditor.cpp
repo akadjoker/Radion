@@ -146,14 +146,19 @@ bool MaterialEditor::drawFields(EditorApplication& app, Material& material)
     changed |= ImGui::ColorEdit3("Base Color", &material.params.baseColor.x);
     changed |= ImGui::DragFloat("Roughness", &material.params.surface.x, 0.01f, 0.0f, 1.0f);
     changed |= ImGui::DragFloat("Metallic", &material.params.surface.y, 0.01f, 0.0f, 1.0f);
-    if (material.params.surface.w <= 0.0f)
-        material.params.surface.w = 1.0f;
-    changed |= ImGui::DragFloat("Normal Strength", &material.params.surface.w, 0.01f, 0.0f, 4.0f);
-    if (material.params.custom1.y <= 0.0f)
-        material.params.custom1.y = 0.05f;
+    float normalStrength = material.params.surface.w > 0.0f ? material.params.surface.w : 1.0f;
+    if (ImGui::DragFloat("Normal Strength", &normalStrength, 0.01f, 0.0f, 4.0f))
+    {
+        material.params.surface.w = normalStrength;
+        changed = true;
+    }
+    float parallaxScale = material.params.custom1.y > 0.0f ? material.params.custom1.y : 0.05f;
     ImGui::BeginDisabled(!(material.flags & MaterialParallax));
-    changed |= ImGui::DragFloat("Parallax Scale", &material.params.custom1.y, 0.001f, 0.0f, 0.2f,
-                                "%.3f");
+    if (ImGui::DragFloat("Parallax Scale", &parallaxScale, 0.001f, 0.0f, 0.2f, "%.3f"))
+    {
+        material.params.custom1.y = parallaxScale;
+        changed = true;
+    }
     ImGui::EndDisabled();
 
     // emissive.w, not the flags above, is what makes this glow rather than

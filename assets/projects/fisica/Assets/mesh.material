@@ -1,0 +1,30 @@
+material "default"
+{
+    flags [CastShadow, ReceiveShadow, Lit]
+
+    properties
+    {
+        baseColor (0.75, 0.75, 0.75, 1)
+    }
+}
+
+material "GDLM3_Reifen"
+{
+    flags [CastShadow, ReceiveShadow, TwoSided, Lit]
+
+    properties
+    {
+        baseColor (0.098039, 0.098039, 0.098039, 1)
+    }
+}
+
+material "Met"
+{
+    flags [CastShadow, ReceiveShadow, TwoSided, Lit]
+
+    properties
+    {
+        baseColor (0.6, 0.6, 0.6, 1)
+    }
+}
+

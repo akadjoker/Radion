@@ -1,6 +1,6 @@
 import math
 
-class Builder:
+class Builder(ScriptComponent):
     columns = 5
     rows = 5
     spacing = 1.6

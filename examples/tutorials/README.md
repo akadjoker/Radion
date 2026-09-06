@@ -72,7 +72,7 @@ A single `Box` named `Spinner`, carrying a `ZenBehaviour` component that
 runs `spin.zen`:
 
 ```python
-class Spin:
+class Spin(ScriptComponent):
     speed = 60.0
 
     def on_update(self, dt):
@@ -101,7 +101,7 @@ A `Patroller` capsule that sweeps back and forth along the X axis:
 ```python
 import math
 
-class Patrol:
+class Patrol(ScriptComponent):
     speed = 1.5
     distance = 3.0
     _time = 0.0
@@ -139,7 +139,7 @@ along from the last, and after four seconds disposes the oldest one it is
 still tracking:
 
 ```python
-class Spawner:
+class Spawner(ScriptComponent):
     spawn_interval = 1.0
     lifetime = 4.0
     spacing = 1.0

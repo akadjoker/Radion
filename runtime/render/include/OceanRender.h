@@ -91,6 +91,12 @@ struct OceanDrawCommand
 
     s32 debugMode = 0;
 
+    // Which of executeReflection()'s planes this surface reads - see
+    // Material.h's reflectionTargetName(). 0, the default, is
+    // kReflectionTargetName itself: an Ocean that never asked for one keeps
+    // reading the exact name it always has.
+    u32 reflectionIndex = 0;
+
     // Defaults match Grass/ForwardPass: a fake sun until the sky/scene light
     // takes over.
     glm::vec3 lightDirection = -glm::normalize(glm::vec3(0.4f, 0.8f, 0.3f));
@@ -107,6 +113,15 @@ public:
     void clear();
     void submit(const OceanDrawCommand& command);
     const std::vector<OceanDrawCommand>& commands() const;
+
+    // Renderer::executeReflection() calls this once it has decided the
+    // frame's reflection planes - see OceanDrawCommand::reflectionIndex.
+    // Submission itself never knows the index (the plane list is only
+    // decided after every Mirror/Water/Ocean surface in the frame has been
+    // seen), so this is a narrow post-submit setter rather than a general
+    // non-const commands() accessor, the same shape RenderList::
+    // setReflectionIndex() takes for Mirror/Water instances.
+    void setReflectionIndex(usize index, u32 reflectionIndex);
 
 private:
     std::vector<OceanDrawCommand> mCommands;

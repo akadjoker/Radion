@@ -189,8 +189,13 @@ bool Road::loadSpline(const std::string& path, Scene& scene)
     }
     return true;
 }
-bool Road::valid() const
+bool Road::valid()
 {
+    // The mesh is only built from the first onUpdate(), which runs after every
+    // script in the frame. Answering from mMesh alone reported "no road" on a
+    // road whose points were laid out correctly.
+    if (mDirty)
+        rebuild();
     return mMesh.valid();
 }
 MeshHandle Road::mesh() const

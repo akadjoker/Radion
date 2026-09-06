@@ -193,8 +193,22 @@ struct FrameContext
     // Only WaterPass reads this: a water surface projects its own vertices
     // through the reflection camera too (see water.vert), which has its own
     // projection unrelated to `viewProjection` above. Whoever renders the
-    // reflection target sets this to that camera's matrix.
+    // reflection target sets this to that camera's matrix. Always plane 0 of
+    // reflectionViewProjections below, kept as its own field so a frame with
+    // exactly one plane - still the ordinary case - costs nothing beyond what
+    // it always has.
     glm::mat4 reflectionViewProj = glm::mat4(1.0f);
+
+    // One mirrored view-projection per reflection plane Renderer::
+    // executeReflection() rendered this frame, indexed the same way its own
+    // published targets are - see Material.h's reflectionTargetName() and
+    // RenderInstance::reflectionIndex / OceanDrawCommand::reflectionIndex,
+    // where each surface's own index actually lives (never the material -
+    // see those doc comments for why). Points into storage Renderer keeps
+    // across frames; never owned here, and never valid past the frame that
+    // set it.
+    const glm::mat4* reflectionViewProjections = nullptr;
+    u32 reflectionPlaneCount = 0;
 };
 
 } // namespace Radion

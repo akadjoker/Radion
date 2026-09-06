@@ -17,13 +17,20 @@ public:
     void onImGui() override;
 
 private:
+    void drawGifRecordingSection();
     void drawSpatialDebugSection();
     void drawPhysicsDebugSection();
     void drawAIDebugSection();
+    void drawReflectionDebugSection();
     void drawSubmeshBoundsReadout();
     void drawSurfaceProbeReadout();
     void drawCascadePreviews();
     void drawProbePreviews();
+
+    // 0 = Viewport, 1 = Game, 2 = whole window (panels included).
+    int mGifSource = 0;
+    int mGifMaxWidth = 640;
+    int mGifTargetFps = 15;
 
     OffscreenTarget mPreview;
     // One target per cascade rather than mPreview reused behind a slider -

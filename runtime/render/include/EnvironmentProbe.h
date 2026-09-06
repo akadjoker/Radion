@@ -13,9 +13,7 @@ namespace Radion
 // car body or a plane's fuselage reflect the world instead of just catching a
 // specular highlight from the sun.
 //
-// Ported from the reference's EnvironmentProbeComponent (wiScene_Components
-// .cpp:2149) and RefreshEnvProbes (wiRenderer.cpp:9313). Two things it keeps
-// from there:
+// Ported from the reference. Two things it keeps from there:
 //
 //   - The mip chain IS the roughness axis: mip 0 is a mirror, the last mip is
 //     nearly diffuse, and the shader picks a level from the material's

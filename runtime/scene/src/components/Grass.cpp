@@ -238,6 +238,33 @@ u32 Grass::paint(const glm::vec3& centre, f32 radius, u32 count)
     return planted;
 }
 
+u32 Grass::erase(const glm::vec3& centre, f32 radius)
+{
+    if (mClumps.empty() || radius <= 0.0f)
+        return 0;
+
+    const f32 radiusSquared = radius * radius;
+    u32 removed = 0;
+    for (usize i = 0; i < mClumps.size();)
+    {
+        const glm::vec3 position(mClumps[i].positionScale);
+        if (glm::dot(position - centre, position - centre) <= radiusSquared)
+        {
+            mClumps[i] = mClumps.back();
+            mClumps.pop_back();
+            ++removed;
+        }
+        else
+        {
+            ++i;
+        }
+    }
+
+    if (removed > 0)
+        mDirty = true;
+    return removed;
+}
+
 void Grass::clear()
 {
     mClumps.clear();

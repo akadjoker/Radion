@@ -352,6 +352,80 @@ void buildPlane(MeshData& data, f32 width, f32 depth, u32 segX, u32 segZ, f32 uv
     }
 }
 
+// Same grid as buildPlane(), upright: XY at z=0, so the top row (max y) is
+// spread out in world Y at rest instead of sitting flat with every vertex
+// at the same height - what a cloth's TopRow/HeightThreshold/Anchors pin
+// modes actually need to find something to grab.
+void buildWallPlane(MeshData& data, f32 width, f32 height, u32 segX, u32 segY, f32 uvTiles)
+{
+    segX = segX < 1 ? 1 : segX;
+    segY = segY < 1 ? 1 : segY;
+    const u32 nx = segX + 1, ny = segY + 1;
+    const f32 x0 = -width * 0.5f, y0 = -height * 0.5f;
+    const f32 dx = width / static_cast<f32>(segX), dy = height / static_cast<f32>(segY);
+
+    data.positions.resize(static_cast<usize>(nx) * ny);
+    data.normals.resize(data.positions.size());
+    data.uvs.resize(data.positions.size());
+    data.tangents.assign(data.positions.size(), glm::vec4(1.0f, 0.0f, 0.0f, 1.0f));
+    for (u32 j = 0; j < ny; ++j)
+    {
+        for (u32 i = 0; i < nx; ++i)
+        {
+            const usize v = static_cast<usize>(j) * nx + i;
+            data.positions[v] =
+                glm::vec3(x0 + static_cast<f32>(i) * dx, y0 + static_cast<f32>(j) * dy, 0.0f);
+            data.normals[v] = glm::vec3(0.0f, 0.0f, 1.0f);
+            data.uvs[v] =
+                glm::vec2(static_cast<f32>(i) / segX, 1.0f - static_cast<f32>(j) / segY) * uvTiles;
+        }
+    }
+    for (u32 j = 0; j < segY; ++j)
+    {
+        for (u32 i = 0; i < segX; ++i)
+        {
+            const u32 a = j * nx + i, b = a + 1;
+            const u32 c = a + nx, d = c + 1;
+            const u32 quad[6] = {a, b, c, b, d, c};
+            data.indices.insert(data.indices.end(), quad, quad + 6);
+        }
+    }
+}
+
+// XZ plane at y=0, a single fan from a centre vertex to a `segments`-sided
+// rim - radiusX == radiusZ is a circle, unequal is an ellipse, one builder
+// covers both. UVs map the bounding square (radiusX*2 by radiusZ*2), the
+// same cos/sin-to-0..1 mapping buildTube()'s own end caps use, so a tiling
+// water texture lines up with the shape's own bounding box instead of
+// wrapping around the rim.
+void buildEllipse(MeshData& data, f32 radiusX, f32 radiusZ, u32 segments, f32 uvTiles)
+{
+    segments = segments < 3 ? 3 : segments;
+    const f32 pi = glm::pi<f32>();
+
+    data.positions.push_back(glm::vec3(0.0f));
+    data.normals.push_back(glm::vec3(0.0f, 1.0f, 0.0f));
+    data.uvs.push_back(glm::vec2(0.5f, 0.5f) * uvTiles);
+    data.tangents.push_back(glm::vec4(1.0f, 0.0f, 0.0f, 1.0f));
+
+    for (u32 s = 0; s <= segments; ++s)
+    {
+        const f32 theta = static_cast<f32>(s) / segments * 2.0f * pi;
+        const f32 cx = std::cos(theta), cz = std::sin(theta);
+        data.positions.push_back(glm::vec3(cx * radiusX, 0.0f, cz * radiusZ));
+        data.normals.push_back(glm::vec3(0.0f, 1.0f, 0.0f));
+        data.uvs.push_back(glm::vec2(cx * 0.5f + 0.5f, cz * 0.5f + 0.5f) * uvTiles);
+        data.tangents.push_back(glm::vec4(1.0f, 0.0f, 0.0f, 1.0f));
+    }
+
+    for (u32 s = 0; s < segments; ++s)
+    {
+        data.indices.push_back(0);
+        data.indices.push_back(s + 2);
+        data.indices.push_back(s + 1);
+    }
+}
+
 void buildSphere(MeshData& data, f32 radius, u32 rings, u32 slices)
 {
     const f32 pi = glm::pi<f32>();
@@ -744,9 +818,10 @@ namespace
 // Indexed by MeshSource. These names reach a saved scene through
 // MeshDesc::key(), so renaming one - or reordering a recipe's parameters in
 // the factories below - is a format change, not a refactor.
-const char* const kMeshSourceNames[] = {"None",   "File",       "Box",        "Plane",
-                                        "Sphere", "Cylinder",   "Cone",       "Capsule",
-                                        "Torus",  "HillsPlane", "Heightfield"};
+const char* const kMeshSourceNames[] = {"None",   "File",       "Box",         "Plane",
+                                        "Sphere", "Cylinder",   "Cone",        "Capsule",
+                                        "Torus",  "HillsPlane", "Heightfield", "Ellipse",
+                                        "WallPlane"};
 
 MeshDesc makeDesc(MeshSource source, std::initializer_list<f32> params)
 {
@@ -798,6 +873,18 @@ MeshDesc MeshDesc::plane(f32 width, f32 depth, u32 segX, u32 segZ, f32 uvTiles)
 {
     return makeDesc(MeshSource::Plane,
                     {width, depth, static_cast<f32>(segX), static_cast<f32>(segZ), uvTiles});
+}
+
+MeshDesc MeshDesc::wallPlane(f32 width, f32 height, u32 segX, u32 segY, f32 uvTiles)
+{
+    return makeDesc(MeshSource::WallPlane,
+                    {width, height, static_cast<f32>(segX), static_cast<f32>(segY), uvTiles});
+}
+
+MeshDesc MeshDesc::ellipse(f32 radiusX, f32 radiusZ, u32 segments, f32 uvTiles)
+{
+    return makeDesc(MeshSource::Ellipse,
+                    {radiusX, radiusZ, static_cast<f32>(segments), uvTiles});
 }
 
 MeshDesc MeshDesc::sphere(f32 radius, u32 rings, u32 slices)
@@ -1111,6 +1198,12 @@ bool AssetManager::buildMeshData(const MeshDesc& desc, MeshData& data)
         break;
     case MeshSource::Plane:
         buildPlane(data, p[0], p[1], static_cast<u32>(p[2]), static_cast<u32>(p[3]), p[4]);
+        break;
+    case MeshSource::WallPlane:
+        buildWallPlane(data, p[0], p[1], static_cast<u32>(p[2]), static_cast<u32>(p[3]), p[4]);
+        break;
+    case MeshSource::Ellipse:
+        buildEllipse(data, p[0], p[1], static_cast<u32>(p[2]), p[3]);
         break;
     case MeshSource::Sphere:
         buildSphere(data, p[0], static_cast<u32>(p[1]), static_cast<u32>(p[2]));
@@ -4553,6 +4646,16 @@ MeshHandle AssetManager::createBox(const glm::vec3& size, u32 segX, u32 segY, u3
 MeshHandle AssetManager::createPlane(f32 width, f32 depth, u32 segX, u32 segZ, f32 uvTiles)
 {
     return createMesh(MeshDesc::plane(width, depth, segX, segZ, uvTiles));
+}
+
+MeshHandle AssetManager::createWallPlane(f32 width, f32 height, u32 segX, u32 segY, f32 uvTiles)
+{
+    return createMesh(MeshDesc::wallPlane(width, height, segX, segY, uvTiles));
+}
+
+MeshHandle AssetManager::createEllipse(f32 radiusX, f32 radiusZ, u32 segments, f32 uvTiles)
+{
+    return createMesh(MeshDesc::ellipse(radiusX, radiusZ, segments, uvTiles));
 }
 
 MeshHandle AssetManager::createSphere(f32 radius, u32 rings, u32 slices)

@@ -39,7 +39,20 @@ void SoftBody::restoreOriginalMesh()
 {
     if (MeshRenderer* renderer = owner() ? owner()->getComponent<MeshRenderer>() : nullptr)
         if (mOriginalMesh.valid() && renderer->mesh() != mOriginalMesh)
-            renderer->setMesh(mOriginalMesh);
+            setRendererMesh(*renderer, mOriginalMesh);
+}
+
+void SoftBody::setRendererMesh(MeshRenderer& renderer, MeshHandle mesh)
+{
+    const u32 overrideCount = renderer.materialOverrideCount();
+    std::vector<Material> overrides;
+    overrides.reserve(overrideCount);
+    for (u32 slot = 0; slot < overrideCount; ++slot)
+        overrides.push_back(renderer.materialOverrides()[slot]);
+
+    renderer.setMesh(mesh);
+    for (u32 slot = 0; slot < overrides.size(); ++slot)
+        renderer.setMaterialOverride(slot, overrides[slot]);
 }
 
 u32 SoftBody::particleCount() const
@@ -194,6 +207,59 @@ void SoftBody::setHeightThreshold(f32 height)
     mHeightThreshold = height;
 }
 
+void SoftBody::setLeftAnchor(GameObject* object)
+{
+    mLeftAnchorId = object ? object->id() : 0;
+}
+
+void SoftBody::setRightAnchor(GameObject* object)
+{
+    mRightAnchorId = object ? object->id() : 0;
+}
+
+void SoftBody::setLeftAnchorId(u64 id)
+{
+    mLeftAnchorId = id;
+}
+
+void SoftBody::setRightAnchorId(u64 id)
+{
+    mRightAnchorId = id;
+}
+
+static GameObject* resolveAnchor(const SoftBody& softBody, u64 id)
+{
+    GameObject* owner = softBody.owner();
+    Scene* scene = owner ? owner->scene() : nullptr;
+    return scene && id != 0 ? scene->findGameObject(id) : nullptr;
+}
+
+GameObject* SoftBody::leftAnchor() const
+{
+    return resolveAnchor(*this, mLeftAnchorId);
+}
+
+GameObject* SoftBody::rightAnchor() const
+{
+    return resolveAnchor(*this, mRightAnchorId);
+}
+
+// The frame the top row is measured in: along the line from left to right,
+// up (world up straightened against the line), and across. Degenerate
+// pairs - the two anchors on top of each other, or the line vertical -
+// fall back to fixed axes rather than to NaNs.
+static void anchorFrame(const glm::vec3& left, const glm::vec3& right, glm::vec3& along,
+                        glm::vec3& up, glm::vec3& across)
+{
+    const glm::vec3 line = right - left;
+    along = glm::dot(line, line) > 1.0e-8f ? glm::normalize(line) : glm::vec3(1.0f, 0.0f, 0.0f);
+    const glm::vec3 worldUp(0.0f, 1.0f, 0.0f);
+    glm::vec3 straightened = worldUp - along * glm::dot(worldUp, along);
+    up = glm::dot(straightened, straightened) > 1.0e-6f ? glm::normalize(straightened)
+                                                        : glm::vec3(0.0f, 0.0f, 1.0f);
+    across = glm::cross(along, up);
+}
+
 // Applies every live-tunable property (mass excepted - it is applied where
 // it is set, since it never needs a rebuild) onto mSoftBody. Called right
 // after (re)build, so a rebuild triggered by the inspector keeps whatever
@@ -220,7 +286,8 @@ void SoftBody::applyProperties()
 void SoftBody::applyPins(const std::vector<glm::vec3>& worldPositions)
 {
     mAnchorParticle.clear();
-    mAnchorObject.clear();
+    mAnchorT.clear();
+    mAnchorOffset.clear();
 
     if (mPinMode == PinMode::None || worldPositions.empty())
         return;
@@ -272,44 +339,73 @@ void SoftBody::applyPins(const std::vector<glm::vec3>& worldPositions)
     }
     else if (mPinMode == PinMode::Anchors)
     {
-        GameObject* object = owner();
-        if (!object)
-            return;
-        for (usize c = 0; c < object->childCount(); ++c)
+        // The top row has to come from the mesh's OWN rest shape, not from
+        // world Y: the object hanging a cape or curtain is very often
+        // rotated (a WallPlane authored upright, a character's shoulders),
+        // and "highest world Y within Pin Epsilon" then finds one corner
+        // instead of a row, leaving one anchor with nothing to claim.
+        f32 highest = -std::numeric_limits<f32>::max();
+        for (const glm::vec3& p : mRestMesh.positions)
+            highest = glm::max(highest, p.y);
+        for (u32 i = 0; i < mRestMesh.positions.size(); ++i)
+            if (mRestMesh.positions[i].y > highest - mPinEpsilon)
+                mSoftBody.setPinned(i, true);
+
+        GameObject* left = leftAnchor();
+        GameObject* right = rightAnchor();
+        if (!left || !right)
         {
-            GameObject* child = object->child(c);
-            if (!child || child->name().rfind("pin", 0) != 0)
+            Log::warning("SoftBody: pin mode Anchors needs both a left and a right anchor - "
+                         "the top row is held where it is until both are set and Rebuild is "
+                         "pressed");
+            return;
+        }
+
+        const glm::vec3 a = left->globalPosition();
+        const glm::vec3 b = right->globalPosition();
+        glm::vec3 along;
+        glm::vec3 up;
+        glm::vec3 across;
+        anchorFrame(a, b, along, up, across);
+        const f32 length = glm::max(glm::distance(a, b), 1.0e-4f);
+        for (u32 i = 0; i < worldPositions.size(); ++i)
+        {
+            if (!mSoftBody.pinned(i))
                 continue;
-            const glm::vec3 anchorPosition = child->globalPosition();
-            u32 nearest = 0;
-            f32 bestDistance = std::numeric_limits<f32>::max();
-            for (u32 i = 0; i < worldPositions.size(); ++i)
-            {
-                const f32 distance = glm::distance(worldPositions[i], anchorPosition);
-                if (distance < bestDistance)
-                {
-                    bestDistance = distance;
-                    nearest = i;
-                }
-            }
-            mSoftBody.setPinned(nearest, true);
-            mAnchorParticle.push_back(nearest);
-            mAnchorObject.push_back(child);
+            const f32 t = glm::dot(worldPositions[i] - a, along) / length;
+            const glm::vec3 rest = worldPositions[i] - glm::mix(a, b, t);
+            mAnchorParticle.push_back(i);
+            mAnchorT.push_back(t);
+            mAnchorOffset.push_back(
+                glm::vec3(glm::dot(rest, along), glm::dot(rest, up), glm::dot(rest, across)));
         }
     }
 }
 
-// Every frame before step(), so a cloth hung between two markers follows
-// them if they move - the one pin mode that is not a one-time build-time
-// choice.
+// Every frame before step(): the top row is laid back out along the line
+// between the two anchors as it stands now, each particle at the same
+// fraction of the way across and the same offset in the line's frame it had
+// at build time. The one pin mode that is not a one-time build-time choice.
 void SoftBody::moveAnchors()
 {
+    if (mAnchorParticle.empty())
+        return;
+    GameObject* left = leftAnchor();
+    GameObject* right = rightAnchor();
+    if (!left || !right)
+        return;
+
+    const glm::vec3 a = left->globalPosition();
+    const glm::vec3 b = right->globalPosition();
+    glm::vec3 along;
+    glm::vec3 up;
+    glm::vec3 across;
+    anchorFrame(a, b, along, up, across);
     for (usize i = 0; i < mAnchorParticle.size(); ++i)
     {
-        GameObject* child = mAnchorObject[i];
-        if (!child)
-            continue;
-        mSoftBody.particle(mAnchorParticle[i]).position = child->globalPosition();
+        const glm::vec3& offset = mAnchorOffset[i];
+        mSoftBody.particle(mAnchorParticle[i]).position =
+            glm::mix(a, b, mAnchorT[i]) + along * offset.x + up * offset.y + across * offset.z;
     }
 }
 
@@ -326,17 +422,16 @@ bool SoftBody::ensureBuilt()
 
     mOriginalMesh = renderer->mesh();
     const MeshDesc& desc = Assets().meshDesc(mOriginalMesh);
-    // Only a file-backed mesh has geometry this can read back on the CPU:
+    // The geometry has to be rebuilt on the CPU from the mesh's own recipe:
     // meshData() only ever holds something for a mesh retained at load time
     // (an opt-in, process-wide toggle, off by default) and never for a mesh
     // uploaded straight from MeshData (createMesh(MeshData), which is what
-    // Mesh Tools' "Extract to GameObject" itself calls) - so the one path
-    // that always works, regardless of that toggle or of which tool produced
-    // the handle, is re-reading the same file the desc already names.
-    if (desc.source != MeshSource::File)
+    // Mesh Tools' "Extract to GameObject" itself calls). A file re-imports,
+    // a primitive regenerates; only a mesh with no recipe at all is out.
+    if (desc.source == MeshSource::None)
         return false;
 
-    if (!Assets().importMeshFileData(desc.file, mRestMesh) || mRestMesh.positions.empty() ||
+    if (!Assets().buildMeshData(desc, mRestMesh) || mRestMesh.positions.empty() ||
         mRestMesh.indices.empty())
         return false;
 
@@ -420,7 +515,7 @@ void SoftBody::onLateUpdate(f32 deltaTime)
             return;
     }
     if (renderer->mesh() != mDynamicMesh)
-        renderer->setMesh(mDynamicMesh);
+        setRendererMesh(*renderer, mDynamicMesh);
 
     moveAnchors();
 

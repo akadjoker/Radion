@@ -16,13 +16,6 @@ namespace Radion
 namespace
 {
 
-// Named render target the reflection tier and up bind by name, the way
-// WaterPass resolves kReflectionTargetName. Not shared with WaterPass: the
-// ocean plane is its own draw, but the reflection texture underneath it is
-// the very same one - whoever renders the mirrored sub-pass this frame
-// publishes once and both passes can read it.
-constexpr const char* kOceanReflectionTarget = kReflectionTargetName;
-
 // Mirrors OceanUniforms in ocean_uniforms.glsl, field for field. std140 pairs
 // each vec3 with the scalar that follows it - see GrassUniforms for the same
 // convention.
@@ -324,7 +317,9 @@ private:
         OceanUniforms uniforms;
         uniforms.model = command.model;
         uniforms.viewProjection = frame.viewProjection;
-        uniforms.reflectionViewProjection = frame.reflectionViewProj;
+        uniforms.reflectionViewProjection = command.reflectionIndex < frame.reflectionPlaneCount
+                                                ? frame.reflectionViewProjections[command.reflectionIndex]
+                                                : glm::mat4(1.0f);
         uniforms.invViewProjection = glm::inverse(frame.viewProjection);
         uniforms.viewPosition = frame.cameraPosition;
         uniforms.time = frame.time;
@@ -410,8 +405,13 @@ private:
         if (command.quality == OceanQuality::Reflection ||
             command.quality == OceanQuality::ReflectionRefraction)
         {
-            const TextureHandle reflection =
-                assets.resolveRenderTarget(hashName(kOceanReflectionTarget));
+            // Named the same way Water/Mirror name their own plane - see
+            // Material.h's reflectionTargetName(). Not shared by fixed name
+            // with WaterPass any more: the ocean plane is its own draw, but
+            // whichever pass rendered this same plane published it under
+            // this index and either reader resolves the identical name.
+            const TextureHandle reflection = assets.resolveRenderTarget(
+                hashName(reflectionTargetName(command.reflectionIndex).c_str()));
             if (reflection.valid())
                 gpu.bindTexture(2, reflection, mTargetSampler);
         }
@@ -469,6 +469,12 @@ void OceanRenderQueue::submit(const OceanDrawCommand& command)
 const std::vector<OceanDrawCommand>& OceanRenderQueue::commands() const
 {
     return mCommands;
+}
+
+void OceanRenderQueue::setReflectionIndex(usize index, u32 reflectionIndex)
+{
+    if (index < mCommands.size())
+        mCommands[index].reflectionIndex = reflectionIndex;
 }
 
 OceanRenderQueue& OceanDraws()

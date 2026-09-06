@@ -19,6 +19,9 @@
 namespace Radion
 {
 
+class GameObject;
+class MeshRenderer;
+
 // Drives a MeshRenderer's dynamic mesh from a Physics::SoftBody simulation -
 // a curtain, a cape, a tablecloth, whatever a level artist extracted to its
 // own file mesh (Mesh Tools' "Extract to GameObject"). The renderer keeps
@@ -43,15 +46,17 @@ public:
         Corners,
         // Every particle above heightThreshold() in world Y at build time.
         HeightThreshold,
-        // Children of the owner whose name starts with "pin": each pins the
-        // particle nearest it at build time, and every frame before step()
-        // that particle is moved to the child's CURRENT world position - a
-        // cloth hung between two markers follows them if they move.
+        // The top row (same rule as TopRow) hung between two objects, left
+        // and right: at build time each pinned particle is measured along
+        // the line joining them, and every frame before step() it is put
+        // back at that spot on the line as it stands now - a cape between
+        // two shoulders, a curtain between two rail ends that move.
         Anchors
     };
 
-    // False without a file-backed mesh on the owner's MeshRenderer, or if the
-    // import/upload fails. Tried once, lazily, from the first onUpdate() -
+    // False without a MeshRenderer mesh that can be rebuilt on the CPU (a
+    // file or a primitive - anything with a MeshDesc recipe), or if the
+    // build/upload fails. Tried once, lazily, from the first onUpdate() -
     // does not retry every frame once it has failed.
     bool valid() const
     {
@@ -62,6 +67,10 @@ public:
     // buildFromMesh() bakes compliance into rest lengths measured from
     // whatever the particles' positions are at that moment.
     bool rebuild();
+    // Captures the rest mesh (rebuild() reads it and does nothing without it)
+    // and builds. Runs once from the first onUpdate(), so anything reaching in
+    // before that - a script in on_start(), the inspector - calls this first.
+    bool ensureBuilt();
     // Alias for rebuild() under the name the inspector's "Reset" button uses -
     // same operation, read as "put the cloth back at rest" rather than "apply
     // my new settings".
@@ -196,6 +205,27 @@ public:
     {
         return mHeightThreshold;
     }
+    // Only meaningful under PinMode::Anchors: the two objects the top row
+    // hangs between. Any object, still or moving - a child of an animated
+    // character carrying a BoneAttachment makes it a shoulder. Held by id
+    // (same convention as Vehicle's wheel visualObjectId) and resolved
+    // through the scene when used, so an anchor destroyed later simply
+    // stops pulling instead of dangling. The id setters are for a reader
+    // that has the id before the object is reachable through a scene.
+    void setLeftAnchor(GameObject* object);
+    void setRightAnchor(GameObject* object);
+    void setLeftAnchorId(u64 id);
+    void setRightAnchorId(u64 id);
+    GameObject* leftAnchor() const;
+    GameObject* rightAnchor() const;
+    u64 leftAnchorId() const
+    {
+        return mLeftAnchorId;
+    }
+    u64 rightAnchorId() const
+    {
+        return mRightAnchorId;
+    }
     // Off by default: the editor's own frame does not step physics for
     // anything else either (Scene::update() skips Physics step in
     // runningInEditor()), and a cloth left simulating while the level is
@@ -230,10 +260,15 @@ private:
     void onDisable() override;
     void onDestroy() override;
 
-    bool ensureBuilt();
     void applyProperties();
     void applyPins(const std::vector<glm::vec3>& worldPositions);
     void moveAnchors();
+    // setMesh() drops a MeshRenderer's material overrides whenever the
+    // handle changes - correct for an ordinary swap, but this component
+    // swaps between the same two handles every Play/Stop and Rebuild, and
+    // an override painted in the Inspector must survive that. Copies the
+    // overrides off before the swap and paints them back on after.
+    void setRendererMesh(MeshRenderer& renderer, MeshHandle mesh);
     void restoreOriginalMesh();
     void releaseDynamicMesh();
 
@@ -249,8 +284,17 @@ private:
     // Reused every frame the body is active, so writing the simulated pose
     // back into the mesh allocates nothing once warmed up.
     MeshData mUploadMesh;
-    std::vector<u32> mAnchorParticle; // parallel to the "pin*" children found at build time
-    std::vector<GameObject*> mAnchorObject;
+    // Parallel across all three: which particle, where it sits along the
+    // left-to-right line at build time (0 at the left anchor, 1 at the
+    // right, outside that range past either end) and its offset from that
+    // spot in the line's own frame (x along, y up, z across). moveAnchors()
+    // rebuilds the frame from the anchors' current positions every frame,
+    // so the whole top row stretches, turns and tilts with the two points.
+    std::vector<u32> mAnchorParticle;
+    std::vector<f32> mAnchorT;
+    std::vector<glm::vec3> mAnchorOffset;
+    u64 mLeftAnchorId = 0;
+    u64 mRightAnchorId = 0;
 
     // Every default below ported from the two reference demos' curtain
     // (radion-examples/examples/zombie_night/main.cpp:954-1018), not from

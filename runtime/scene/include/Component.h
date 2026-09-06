@@ -66,6 +66,11 @@ enum class ComponentType : u8
     Fracture,
     MorphRenderer,
     TagAttachment,
+    Vehicle,
+    Motorcycle,
+    SkidMarks,
+    Water,
+    Mirror,
     Count
 };
 

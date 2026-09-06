@@ -94,8 +94,9 @@ void GamePanel::onImGui()
     // The same physics debug views the Scene view draws, emitted here
     // instead while Game is the live one: DebugDraw's list is frame-wide and
     // whichever view is rendering is the one that consumes it, so seeing the
-    // shapes while the game runs means emitting them from this panel.
-    if (live)
+    // shapes while the game runs means emitting them from this panel. Gated
+    // on debugDrawInGame so the views can stay an editor-only aid.
+    if (live && app().engine().debugDrawInGame)
     {
         if (app().engine().debugShowPhysicsShapes)
             scene.debugDrawPhysicsShapes();
@@ -103,6 +104,9 @@ void GamePanel::onImGui()
             scene.debugDrawPhysicsContacts();
         if (app().engine().debugShowPhysicsJoints)
             scene.debugDrawPhysicsJoints();
+        if (app().engine().debugShowVehicleWheels || app().engine().debugShowVehicleContacts)
+            scene.debugDrawVehicles(app().engine().debugShowVehicleWheels,
+                                   app().engine().debugShowVehicleContacts);
     }
 
     RenderTextureSettings settings;
@@ -116,6 +120,7 @@ void GamePanel::onImGui()
 
     if (mOutput.valid())
     {
+        app().publishGameOutput(mOutput);
         // The stale frame keeps the size it was rendered at, which is not
         // necessarily the panel's current one - scale from the texture's own
         // dimensions so a resize while paused does not stretch it.
@@ -129,6 +134,18 @@ void GamePanel::onImGui()
         ImGui::Image(static_cast<ImTextureID>(static_cast<uintptr_t>(nativeId)), size,
                      ImVec2(0.0f, 1.0f), ImVec2(1.0f, 0.0f));
         const ImVec2 imageMax(imageMin.x + size.x, imageMin.y + size.y);
+        // Calibrates Input/UiSystem to this image's on-screen rect, so a
+        // script reading mouse_position() (and UiControls hit-testing) sees
+        // coordinates local to the game view - in mOutput's own resolution,
+        // not the on-screen (possibly scaled-to-fit) pixel size - rather than
+        // the whole editor window, wherever the docked panel ends up and
+        // whether the mouse is over it or not.
+        Rect gameViewRect;
+        gameViewRect.x = static_cast<s32>(imageMin.x);
+        gameViewRect.y = static_cast<s32>(imageMin.y);
+        gameViewRect.width = static_cast<s32>(size.x);
+        gameViewRect.height = static_cast<s32>(size.y);
+        app().engine().setGameViewRect(gameViewRect, mOutput.width, mOutput.height);
         ImDrawList* overlay = ImGui::GetWindowDrawList();
         overlay->AddRect(imageMin, imageMax, IM_COL32(90, 165, 255, 255), 0.0f, 0, 1.0f);
         const std::string label =
@@ -142,6 +159,9 @@ void GamePanel::onImGui()
                          IM_COL32(225, 238, 255, 255), label.c_str());
     }
     else
+    {
+        app().engine().resetGameViewRect();
         ImGui::TextDisabled("No active scene camera");
+    }
 }
 } // namespace Radion

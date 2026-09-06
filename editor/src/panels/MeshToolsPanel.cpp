@@ -588,6 +588,18 @@ void MeshToolsPanel::onImGui()
                           "the new object. On: all of them become a single submesh sharing one "
                           "material - the first picked submesh's.");
 
+    ImGui::SetNextItemWidth(200.0f);
+    ImGui::Combo("Pivot", &mExtractPivot, "Keep original\0Center\0Center on ground\0");
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Where the new object's pivot ends up. The piece never moves in the "
+                          "world - only where its own origin sits inside it changes. 'Keep "
+                          "original' leaves the pivot wherever it was inside the source (the "
+                          "source object's own origin), which makes anything rotated about it "
+                          "orbit instead of spin in place. 'Center' puts the pivot at the piece's "
+                          "own middle - what a wheel wants, to turn on its own axle. 'Center on "
+                          "ground' also centres X/Z but drops the pivot to the piece's lowest "
+                          "point - what a prop standing on the floor wants.");
+
     ImGui::BeginDisabled(!selectionMatchesObject || mExtractName.empty());
     if (ImGui::Button("Extract to GameObject"))
     {
@@ -623,6 +635,34 @@ void MeshToolsPanel::onImGui()
             else
             {
                 assets.computeBounds(extracted);
+
+                // center()/centerOnGround() both work by translating every
+                // vertex by a delta computed from the bounds they just
+                // measured - center() by -bounds.center(), centerOnGround()
+                // by (-center.x, -bounds.min.y, -center.z), see AssetMesh.cpp.
+                // Recomputing that same delta here, before calling either,
+                // is what the new GameObject's position has to be pushed
+                // back by (through the source object's own rotation/scale,
+                // since it is a direction inside the piece, not a world
+                // point) for the piece to keep sitting exactly where it was:
+                // moving the geometry by `delta` and the object by `-R*S*
+                // delta` cancel out in world space, only the pivot moves.
+                glm::vec3 pivotDeltaLocal(0.0f);
+                if (mExtractPivot != 0 && !extracted.bounds.empty())
+                {
+                    const glm::vec3 boundsCenter = extracted.bounds.center();
+                    if (mExtractPivot == 1)
+                    {
+                        pivotDeltaLocal = -boundsCenter;
+                        assets.center(extracted);
+                    }
+                    else
+                    {
+                        pivotDeltaLocal =
+                            glm::vec3(-boundsCenter.x, -extracted.bounds.min.y, -boundsCenter.z);
+                        assets.centerOnGround(extracted);
+                    }
+                }
                 assets.computeSubMeshBounds(extracted);
 
                 const std::string directory = saveStartDirectory(app());
@@ -658,9 +698,11 @@ void MeshToolsPanel::onImGui()
                         assets.registerMeshDesc(extractedHandle, MeshDesc::fromFile(meshPath));
                         app().registerImportedMesh(extractedHandle, extracted);
 
-                        newObject->setPosition(object->position());
                         newObject->setRotation(object->rotation());
                         newObject->setScale(object->scale());
+                        const glm::vec3 worldPivotShift =
+                            object->rotation() * (object->scale() * pivotDeltaLocal);
+                        newObject->setPosition(object->position() - worldPivotShift);
                         MeshRenderer* newRenderer = newObject->addComponent<MeshRenderer>();
                         newRenderer->setMesh(extractedHandle);
                         // createGameObject() only queues the add - the same
@@ -799,6 +841,23 @@ void MeshToolsPanel::onImGui()
         app().applyMeshEdit(renderer->mesh());
         bakeRotateDegrees = glm::vec3(0.0f);
     }
+    if (ImGui::Button("Center"))
+    {
+        assets.center(*data);
+        app().applyMeshEdit(renderer->mesh());
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Moves the bounding box's centre to the origin. Use on an import whose "
+                          "pivot landed away from the middle of the piece.");
+    ImGui::SameLine();
+    if (ImGui::Button("Center on Ground"))
+    {
+        assets.centerOnGround(*data);
+        app().applyMeshEdit(renderer->mesh());
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Centres on X and Z, then drops the lowest point to y=0 - what a prop "
+                          "that stands on the floor wants for a pivot.");
 
     ImGui::Separator();
     ImGui::TextUnformatted("Optimize");

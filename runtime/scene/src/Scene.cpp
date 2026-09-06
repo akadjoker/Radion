@@ -20,6 +20,9 @@
 #include "PlaneCollider.h"
 #include "RagdollComponent.h"
 #include "SphereCollider.h"
+#include "VehicleComponent.h"
+#include "MotorcycleComponent.h"
+#include "dynamics/MotorcycleController.h"
 #include "ZenBehaviour.h"
 #include "Octree.h"
 #include "ParticleEffectPool.h"
@@ -339,6 +342,22 @@ usize Scene::countByTag(const std::string& tag) const
     return count;
 }
 
+GameObject* Scene::findGameObjectByTag(const std::string& tag) const
+{
+    for (GameObject* object : mObjects)
+        if (object && !object->disposed() && object->tag() == tag)
+            return object;
+    return nullptr;
+}
+
+GameObject* Scene::findGameObjectWithComponent(ComponentType type) const
+{
+    for (GameObject* object : mObjects)
+        if (object && !object->disposed() && object->component(type))
+            return object;
+    return nullptr;
+}
+
 void Scene::stampId(GameObject* object)
 {
     // Anything born here already has an id nothing else can hold. Only a
@@ -528,6 +547,11 @@ void Scene::update(f32 deltaTime)
         RADION_PROFILE_SCOPE("UI update");
         UiSystems().refresh();
     }
+    // Influencers live for one frame: whatever is moving through a field
+    // re-adds itself every on_update below, so clearing here first and never
+    // again this frame is what makes "added" mean "still there".
+    for (Grass* grass : mGrass)
+        grass->clearInfluencers();
     // Capture the count: a component attached from on_start/on_update joins
     // the list immediately, but must not run until the next frame. Removal
     // writes a tombstone, so callbacks can safely remove themselves or one
@@ -620,7 +644,7 @@ void Scene::update(f32 deltaTime)
             updatePhysics(mDeltaTime);
             for (Physics::RigidBody* body : mRigidBodies)
                 if (body->simulating() && body->isDynamic() && body->owner())
-                    body->pullBodyPose();
+                    body->pullBodyPose(mPhysicsAlpha);
         }
     }
     {
@@ -1850,6 +1874,18 @@ void Scene::componentAdded(Component* component)
     case ComponentType::Ragdoll:
         mRagdolls.push_back(component);
         break;
+    case ComponentType::Vehicle:
+        mVehicles.push_back(component);
+        break;
+    case ComponentType::Motorcycle:
+        mMotorcycles.push_back(component);
+        break;
+    case ComponentType::Water:
+        mWaters.push_back(component);
+        break;
+    case ComponentType::Mirror:
+        mMirrors.push_back(component);
+        break;
     case ComponentType::Joint:
         mJointComponents.push_back(static_cast<Physics::Joint*>(component));
         break;
@@ -1966,6 +2002,18 @@ void Scene::componentRemoved(Component* component)
         break;
     case ComponentType::Ragdoll:
         removePointer(mRagdolls, component);
+        break;
+    case ComponentType::Vehicle:
+        removePointer(mVehicles, component);
+        break;
+    case ComponentType::Motorcycle:
+        removePointer(mMotorcycles, component);
+        break;
+    case ComponentType::Water:
+        removePointer(mWaters, component);
+        break;
+    case ComponentType::Mirror:
+        removePointer(mMirrors, component);
         break;
     case ComponentType::Joint:
         removePointer(mJointComponents, static_cast<Physics::Joint*>(component));
@@ -2393,6 +2441,87 @@ void debugDrawShapeRecursive(const CollisionShape& shape, const glm::mat4& trans
         debugDrawShapeRecursive(*child.shape, transform * child.localTransform, childColor, dim,
                                 perChildColor);
     }
+}
+
+// One wheel of a Vehicle or Motorcycle: the raycast's full travel, the
+// suspension limits the same clamp rayCast() applies, the wheel disc at
+// where the suspension actually sits right now, and (optionally) the
+// contact readout - `showWheels` and `showContacts` are independent, same
+// split as debugShowPhysicsShapes/debugShowPhysicsContacts. Shared between
+// Scene::debugDrawVehicles()'s two lists - a Vehicle::WheelSetup and a
+// Motorcycle::WheelSetup differ, but both build the same
+// Physics::RaycastVehicle::Wheel this reads.
+void debugDrawVehicleWheel(const Physics::RaycastVehicle::Wheel& wheel,
+                          const glm::mat4& visualDelta, bool showWheels, bool showContacts)
+{
+    const glm::vec3 hardPoint =
+        glm::vec3(visualDelta * glm::vec4(wheel.hardPointWorld, 1.0f));
+    const glm::vec3 direction = glm::mat3(visualDelta) * wheel.directionWorld;
+    const glm::vec3 visualAxle = glm::mat3(visualDelta) * wheel.axleWorld;
+    if (showWheels)
+    {
+        const Color contactColor(90, 220, 120, 255);
+        const Color airColor(220, 190, 60, 255);
+        const Color limitColor(120, 150, 220, 255);
+        const Color color = wheel.inContact ? contactColor : airColor;
+
+        const glm::vec3 travelEnd =
+            hardPoint + direction * (wheel.restLength + wheel.radius);
+        DebugDraw().line(hardPoint, travelEnd, color);
+
+        // Same clamp RaycastVehicle::rayCast() applies to
+        // wheel.suspensionLength - maxSuspensionTravelCm is centimetres
+        // either side of restLength, so the marks land exactly where the
+        // simulation itself would stop the ray.
+        const f32 minSuspensionLength = wheel.restLength - wheel.maxSuspensionTravelCm * 0.01f;
+        const f32 maxSuspensionLength = wheel.restLength + wheel.maxSuspensionTravelCm * 0.01f;
+        const glm::vec3 compressedPoint =
+            hardPoint + direction * minSuspensionLength;
+        const glm::vec3 extendedPoint =
+            hardPoint + direction * maxSuspensionLength;
+        DebugDraw().cross(compressedPoint, wheel.radius * 0.3f, limitColor);
+        DebugDraw().cross(extendedPoint, wheel.radius * 0.3f, limitColor);
+
+        const glm::vec3 axle = glm::length(visualAxle) > 0.0001f
+            ? glm::normalize(visualAxle)
+            : glm::vec3(1.0f, 0.0f, 0.0f);
+        glm::vec3 forward = glm::cross(direction, axle);
+        forward = glm::length(forward) > 0.0001f ? glm::normalize(forward)
+                                                 : glm::vec3(0.0f, 0.0f, 1.0f);
+        // Around -directionWorld, not directionWorld: the suspension axis
+        // points DOWN, and RaycastVehicle::updateWheelTransformWS() steers
+        // about its negation (its own `up`). Drawing about the raw axis turns
+        // the disc the opposite way to where the wheel actually points.
+        const glm::quat steerRotation = glm::angleAxis(wheel.steering, -direction);
+        forward = steerRotation * forward;
+        const glm::vec3 wheelCenter =
+            hardPoint + direction * wheel.suspensionLength;
+        DebugDraw().circle(wheelCenter, forward, direction, wheel.radius, 20, color);
+    }
+
+    if (showContacts && wheel.inContact)
+    {
+        constexpr f32 normalLength = 0.3f;
+        const glm::vec3 contactPoint =
+            glm::vec3(visualDelta * glm::vec4(wheel.contactPoint, 1.0f));
+        const glm::vec3 contactNormal = glm::mat3(visualDelta) * wheel.contactNormal;
+        DebugDraw().line(contactPoint, contactPoint + contactNormal * normalLength, Color::Red);
+        DebugDraw().cross(contactPoint, wheel.radius * 0.15f, Color::Red);
+    }
+}
+
+void debugDrawVehicle(const Physics::RaycastVehicle& vehicle, f32 alpha, bool showWheels,
+                      bool showContacts)
+{
+    // The mesh uses the interpolated pose. Drawing the latest physics pose
+    // beside it makes the wheels jump ahead by up to speed * fixedStep as
+    // alpha changes. Move only the debug geometry into the mesh's frame;
+    // raycasts and contact data must remain in simulation space.
+    const Physics::RigidBody& chassis = vehicle.chassis();
+    const glm::mat4 visualDelta =
+        chassis.interpolatedTransform(alpha) * glm::inverse(chassis.transform());
+    for (u32 i = 0; i < vehicle.wheelCount(); ++i)
+        debugDrawVehicleWheel(vehicle.wheel(i), visualDelta, showWheels, showContacts);
 }
 } // namespace
 
@@ -3212,6 +3341,11 @@ void Scene::stepPhysics(f32 duration)
         // it, which is the honest behaviour for a scene that owns gravity.
         if (body->enabled() && body->isDynamic())
         {
+            // Before anything below moves it - integrateVelocity(), a
+            // contact/joint position correction, a bullet sweep clamp - all
+            // still to come this same step. This is what pullBodyPose()
+            // interpolates FROM once the step below has run.
+            body->capturePreviousPose();
             body->setAcceleration(mGravity);
             body->integrateForces(duration);
         }
@@ -3337,7 +3471,34 @@ void Scene::stepPhysics(f32 duration)
 
     // Actions - a vehicle, anything else that reaches into bodies each step -
     // run here, once positions for this step are final and before sleep
-    // state is decided from them.
+    // state is decided from them. Vehicles run first and through their own
+    // list rather than mPhysicsStepCallback: that slot is a single
+    // user-facing callback, so a Vehicle stealing it would clobber whatever
+    // the demo itself set there, and a second Vehicle would clobber the first.
+    for (Component* component : mVehicles)
+    {
+        Radion::Vehicle* vehicle = static_cast<Radion::Vehicle*>(component);
+        if (vehicle->active() && vehicle->owner()->isActiveInHierarchy() && vehicle->ensureBuilt())
+        {
+            // Reassessed every step, not only when a setter is called - Max
+            // Speed and Auto Throttle both depend on speed drifting under
+            // momentum and gravity alone between input changes.
+            vehicle->reapplyControls();
+            vehicle->physics()->update(duration);
+        }
+    }
+    for (Component* component : mMotorcycles)
+    {
+        Radion::Motorcycle* motorcycle = static_cast<Radion::Motorcycle*>(component);
+        if (motorcycle->active() && motorcycle->owner()->isActiveInHierarchy() &&
+            motorcycle->ensureBuilt())
+        {
+            motorcycle->reapplyControls();
+            motorcycle->controller()->preUpdate(duration, gravity());
+            motorcycle->physics()->update(duration);
+            motorcycle->controller()->postUpdate(duration);
+        }
+    }
     if (mPhysicsStepCallback)
         mPhysicsStepCallback(duration, mPhysicsStepUserData);
 
@@ -3407,6 +3568,14 @@ void Scene::updatePhysics(f32 deltaTime)
         stepPhysics(mFixedStep);
         mPhysicsAccumulator -= mFixedStep;
     }
+    // What is left is how far into the NEXT step (not yet run) this frame
+    // falls - exactly the fraction pullBodyPose() needs to interpolate
+    // toward it. mFixedStep is never zero (setFixedStep() refuses that), but
+    // guard it anyway rather than trust a caller who reached in and zeroed
+    // the member directly.
+    mPhysicsAlpha = mPhysicsInterpolation && mFixedStep > 0.0f
+                       ? glm::clamp(mPhysicsAccumulator / mFixedStep, 0.0f, 1.0f)
+                       : 1.0f;
 }
 
 // -------------------------------------------------------------- debug draw
@@ -3465,6 +3634,32 @@ void Scene::debugDrawPhysicsJoints() const
         DebugDraw().line(anchorA, anchorB, Color::Yellow);
         if (joint->hasAxis())
             DebugDraw().line(anchorA, anchorA + joint->axisWorld() * axisLength, Color::Cyan);
+    }
+}
+
+void Scene::debugDrawVehicles(bool showWheels, bool showContacts) const
+{
+    for (Component* component : mVehicles)
+    {
+        Radion::Vehicle* vehicle = static_cast<Radion::Vehicle*>(component);
+        if (!vehicle->active() || !vehicle->owner()->isActiveInHierarchy())
+            continue;
+        // ensureBuilt() so the debug view already shows the authored wheel
+        // layout as soon as a RigidBody exists, without waiting for Play -
+        // same reason ViewportPanel's old gizmo called it before ever
+        // reading physics().
+        vehicle->ensureBuilt();
+        if (const Physics::RaycastVehicle* physics = vehicle->physics())
+            debugDrawVehicle(*physics, mPhysicsAlpha, showWheels, showContacts);
+    }
+    for (Component* component : mMotorcycles)
+    {
+        Radion::Motorcycle* motorcycle = static_cast<Radion::Motorcycle*>(component);
+        if (!motorcycle->active() || !motorcycle->owner()->isActiveInHierarchy())
+            continue;
+        motorcycle->ensureBuilt();
+        if (const Physics::RaycastVehicle* physics = motorcycle->physics())
+            debugDrawVehicle(*physics, mPhysicsAlpha, showWheels, showContacts);
     }
 }
 

@@ -1,4 +1,4 @@
-class BreakableBox:
+class BreakableBox(ScriptComponent):
     # Metres per second the hit has to carry before the box gives way, and
     # how hard the pieces are thrown apart once it does.
     min_speed = 2.0

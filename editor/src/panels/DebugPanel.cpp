@@ -12,6 +12,7 @@
 #include "MeshRenderer.h"
 #include "PostProcess.h"
 #include "ReflectionProbe.h"
+#include "Renderer.h"
 #include "Scene.h"
 #include "Shadows.h"
 
@@ -33,6 +34,86 @@ DebugPanel::~DebugPanel()
         target.destroy();
     for (OffscreenTarget& target : mProbePreviews)
         target.destroy();
+}
+
+void DebugPanel::drawGifRecordingSection()
+{
+    if (!ImGui::CollapsingHeader("GIF Recording", ImGuiTreeNodeFlags_DefaultOpen))
+        return;
+
+    Engine& engine = app().engine();
+    const bool recording = engine.isGifRecording();
+
+    if (recording)
+    {
+        // A panel resize destroys and recreates its RenderTextureOutput under
+        // a new handle - repointing the recorder here, every frame this panel
+        // draws, keeps it sampling the live texture instead of a stale one.
+        if (mGifSource != 2)
+        {
+            const RenderTextureOutput& output =
+                mGifSource == 0 ? app().viewportOutput() : app().gameOutput();
+            if (output.valid())
+                engine.setGifRecordingSource(output.color, output.width, output.height);
+        }
+
+        const f64 time = ImGui::GetTime();
+        const f32 pulse = 0.5f + 0.5f * static_cast<f32>(glm::sin(time * 6.0));
+        ImGui::TextColored(ImVec4(1.0f, 0.25f + 0.5f * pulse, 0.25f, 1.0f),
+                           "RECORDING  -  %d frames", engine.gifRecordingFrameCount());
+        ImGui::TextDisabled("  %s", engine.gifRecordingFilename().c_str());
+        if (ImGui::Button("Stop Recording"))
+        {
+            const std::string filename = engine.gifRecordingFilename();
+            engine.stopGifRecording();
+            app().toasts().success("GIF saved to " + filename);
+        }
+        ImGui::Separator();
+        return;
+    }
+
+    static const char* sources[] = {"Viewport", "Game", "Whole window (panels included)"};
+    ImGui::SetNextItemWidth(260.0f);
+    ImGui::Combo("Source", &mGifSource, sources, IM_ARRAYSIZE(sources));
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Viewport/Game capture exactly what that view renders, no editor "
+                          "panels or cursor over it. Whole window captures the backbuffer as "
+                          "presented - every panel, docked or floating, and any tooltip open "
+                          "at the moment a frame is sampled.");
+
+    ImGui::SetNextItemWidth(260.0f);
+    ImGui::SliderInt("Max width", &mGifMaxWidth, 160, 1920);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Source frames wider than this are box-downscaled before encoding. "
+                          "A GIF has no inter-frame compression, so its file size is roughly "
+                          "linear in pixel count - 640 keeps a few seconds of viewport action "
+                          "in the low tens of MB; 1920 can reach hundreds for the same length.");
+
+    ImGui::SetNextItemWidth(260.0f);
+    ImGui::SliderInt("Frame rate", &mGifTargetFps, 5, 30);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Frames per second kept from the ones the engine renders - the rest "
+                          "are dropped, not blended. Lower reads choppier but keeps the file "
+                          "size and encode cost down; higher reads smoother at both costs. 15 "
+                          "is smooth enough for a bug report without ballooning the file.");
+
+    if (ImGui::Button("Start Recording"))
+    {
+        const RenderTextureOutput& output =
+            mGifSource == 0 ? app().viewportOutput() : app().gameOutput();
+        if (mGifSource != 2 && !output.valid())
+            app().toasts().warning(mGifSource == 0
+                                       ? "Open the Viewport panel and render a frame first"
+                                       : "Open the Game panel and render a frame first");
+        else if (engine.startGifRecording(mGifSource == 2 ? TextureHandle() : output.color,
+                                          output.width, output.height,
+                                          static_cast<u32>(mGifMaxWidth),
+                                          static_cast<u32>(mGifTargetFps)))
+            app().toasts().info("GIF recording started");
+        else
+            app().toasts().error("Could not start GIF recording");
+    }
+    ImGui::Separator();
 }
 
 void DebugPanel::drawSpatialDebugSection()
@@ -191,6 +272,23 @@ void DebugPanel::drawPhysicsDebugSection()
     Scene& scene = app().scene();
     Engine& engine = app().engine();
 
+    bool interpolate = scene.physicsInterpolationEnabled();
+    if (ImGui::Checkbox("Interpolate pose", &interpolate))
+        scene.setPhysicsInterpolation(interpolate);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Blend a dynamic body's visual pose between its last two fixed steps "
+                         "using this frame's leftover accumulator. Off, the object shows the "
+                         "last step verbatim - one or two steps old depending on how deltaTime "
+                         "landed, which is what judder looks like.");
+    ImGui::Separator();
+
+    ImGui::Checkbox("Draw in game", &engine.debugDrawInGame);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Draw the views below over the running game as well. Off, they are an "
+                         "editor-only aid and the Game view stays clean - each view still has "
+                         "its own switch either way.");
+    ImGui::Separator();
+
     ImGui::Checkbox("Draw body shapes", &engine.debugShowPhysicsShapes);
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Every RigidBody's collision shape, coloured by body type and shape "
@@ -211,6 +309,21 @@ void DebugPanel::drawPhysicsDebugSection()
     if (engine.debugShowPhysicsJoints && scene.jointCount() == 0)
         ImGui::TextDisabled("  no joints in this scene - Joint is not a scene component yet, "
                             "only reachable from code");
+
+    ImGui::Checkbox("Draw vehicle wheels", &engine.debugShowVehicleWheels);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Every Vehicle and Motorcycle's wheels: the suspension travel, the "
+                          "spring's compression/extension limits, and the wheel disc at its "
+                          "actual (not rest) length, steered.");
+    if (engine.debugShowVehicleWheels && scene.vehicleCount() == 0)
+        ImGui::TextDisabled("  no vehicles in this scene");
+
+    ImGui::Checkbox("Draw vehicle contacts", &engine.debugShowVehicleContacts);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Every wheel currently touching ground: its contact point and a short "
+                          "line along the contact normal.");
+    if (engine.debugShowVehicleContacts && scene.vehicleCount() == 0)
+        ImGui::TextDisabled("  no vehicles in this scene");
 
     ImGui::Separator();
 }
@@ -264,11 +377,44 @@ void DebugPanel::drawAIDebugSection()
     ImGui::Separator();
 }
 
+// The cost the user accepted when N planar reflections replaced the old
+// one-per-frame limit: a mirror/water/ocean surface now gets its own pass
+// rather than sharing the frame's single one, and there is no cap on how many
+// ask. This section is that cost made visible, not a limit on it - see
+// Renderer::executeReflection().
+void DebugPanel::drawReflectionDebugSection()
+{
+    if (!ImGui::CollapsingHeader("Planar Reflections"))
+        return;
+
+    const ReflectionStats* stats = app().engine().reflectionStats();
+    if (!stats)
+    {
+        ImGui::TextDisabled("  no renderer");
+        ImGui::Separator();
+        return;
+    }
+
+    ImGui::Text("Requested: %u", stats->requested);
+    ImGui::Text("Culled (apparent size < 2%%): %u", stats->culledBySize);
+    ImGui::Text("Rendered: %u", stats->rendered);
+    const ImVec4 costColor = stats->milliseconds > 4.0f ? ImVec4(0.9f, 0.45f, 0.35f, 1.0f)
+                                                        : ImVec4(0.8f, 0.8f, 0.8f, 1.0f);
+    ImGui::TextColored(costColor, "Cost: %.3f ms", stats->milliseconds);
+    if (stats->requested > 1)
+        ImGui::TextDisabled("  each plane is a full scene pass - this is the price of more\n"
+                            "  than one, not a bug");
+
+    ImGui::Separator();
+}
+
 void DebugPanel::onImGui()
 {
+    drawGifRecordingSection();
     drawSpatialDebugSection();
     drawPhysicsDebugSection();
     drawAIDebugSection();
+    drawReflectionDebugSection();
 
     if (!ImGui::CollapsingHeader("GPU Resource Inspector", ImGuiTreeNodeFlags_DefaultOpen))
         return;

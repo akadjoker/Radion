@@ -58,7 +58,7 @@ void testScriptRotatesObjectOnPlay()
     CHECK(behaviour != nullptr);
 
     const char* script =
-        "class Rotate:\n"
+        "class Rotate(ScriptComponent):\n"
         "    def __init__(self):\n"
         "        self.node.set_name(\"Started by node\")\n"
         "    def on_update(self, dt):\n"
@@ -123,7 +123,7 @@ void testScriptDoesNotRunInEditorMode()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class Rotate:\n"
+        "class Rotate(ScriptComponent):\n"
         "    def on_update(self, dt):\n"
         "        self.owner.yaw(90.0 * dt)\n";
     CHECK(behaviour->loadSource(script));
@@ -146,7 +146,7 @@ void testClassWithOnlyOneHookLoadsFine()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class StartOnly:\n"
+        "class StartOnly(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        self.owner.set_name(\"Started\")\n";
     CHECK(behaviour->loadSource(script));
@@ -173,6 +173,25 @@ void testScriptWithNoBehaviourClassFailsToLoad()
     CHECK(!behaviour->lastError().empty());
 }
 
+// Deriving from ScriptComponent is what marks a class as a behaviour: one
+// that defines every hook but stands alone is still not one, and has to fail
+// the same way as a script with no class at all.
+void testClassWithoutScriptComponentBaseFailsToLoad()
+{
+    Scene scene;
+    GameObject* object = scene.createGameObject("NoBase");
+    ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
+
+    const char* script =
+        "class Loose:\n"
+        "    def on_update(self, dt):\n"
+        "        self.owner.set_name(\"Ran\")\n";
+    CHECK(!behaviour->loadSource(script));
+    CHECK(behaviour->hasError());
+    CHECK(!behaviour->lastError().empty());
+    CHECK(object->name() == "NoBase");
+}
+
 // A runtime error inside on_update() must not bring the frame down - it is
 // captured, the behaviour stops calling into the script, and lastError()
 // carries the message for the editor to show.
@@ -183,7 +202,7 @@ void testScriptErrorIsCapturedNotThrown()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class Broken:\n"
+        "class Broken(ScriptComponent):\n"
         "    def on_update(self, dt):\n"
         "        undefined_function()\n";
     CHECK(behaviour->loadSource(script));
@@ -209,7 +228,7 @@ void testGameObjectTransformAndVec3Arithmetic()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class Mover:\n"
+        "class Mover(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        self.owner.set_position(Vec3(1.0, 2.0, 3.0))\n"
         "        a = Vec3(1.0, 0.0, 1.0)\n"
@@ -242,7 +261,7 @@ void testSceneFindAndCreateBindings()
     ZenBehaviour* behaviour = controller->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class Finder:\n"
+        "class Finder(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        found = self.scene.find(\"Target\")\n"
         "        found.set_name(\"Found\")\n"
@@ -288,7 +307,7 @@ void testSceneRadialImpulseFromScript()
     GameObject* controller = scene.createGameObject("Explosion");
     ZenBehaviour* behaviour = controller->addComponent<ZenBehaviour>();
     const char* script =
-        "class Explosion:\n"
+        "class Explosion(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        count = self.scene.apply_radial_impulse(Vec3(0.0, 0.0, 0.0), 5.0, 10.0)\n"
         "        names = [\"miss\", \"hit\"]\n"
@@ -371,7 +390,7 @@ void testCollectionBetweenFramesKeepsBindingsAlive()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class Churner:\n"
+        "class Churner(ScriptComponent):\n"
         "    def on_update(self, dt):\n"
         "        p = self.owner.get_position()\n"
         "        q = (p + Vec3(1.0, 2.0, 3.0)) * 1.0\n"
@@ -407,7 +426,7 @@ void testSharedScriptCompilesOnceAndKeepsPerInstanceState()
     GameObject* c = scene.createGameObject("C");
 
     const char* script =
-        "class SharedRotate:\n"
+        "class SharedRotate(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        name = self.owner.get_name()\n"
         "        if name == \"A\":\n"
@@ -463,7 +482,7 @@ void testManyScriptedObjectsUseIndependentRootsAndReleaseThem()
         Scene scene;
         constexpr int objectCount = 512;
         const char* script =
-            "class BurstObject:\n"
+            "class BurstObject(ScriptComponent):\n"
             "    def on_start(self):\n"
             "        self.ticks = 0\n"
             "    def on_update(self, dt):\n"
@@ -492,7 +511,7 @@ void testManyScriptedObjectsUseIndependentRootsAndReleaseThem()
 static void writeReloadScript(const std::filesystem::path& path, f32 speed)
 {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    out << "class ReloadRotate:\n";
+    out << "class ReloadRotate(ScriptComponent):\n";
     out << "    def on_update(self, dt):\n";
     out << "        self.owner.yaw(" << speed << " * dt)\n";
 }
@@ -631,7 +650,7 @@ void testDeclaredPropertyScan()
 
     const char* script =
         "SPEED = 120.0\n"
-        "class Declarer:\n"
+        "class Declarer(ScriptComponent):\n"
         "    def __init__(self):\n"
         "        self.speed = SPEED\n"
         "        self.lives = 3\n"
@@ -695,7 +714,7 @@ void testClassBodyPropertiesComeFromTheCompiledClass()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class Declared:\n"
+        "class Declared(ScriptComponent):\n"
         "    speed = 90.0\n"
         "    lives = 3\n"
         "    label = \"spin\"\n"
@@ -761,7 +780,7 @@ void testClassBodyAndInitPropertiesCoexist()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class Both:\n"
+        "class Both(ScriptComponent):\n"
         "    declared = 5.0\n"
         "    shared = 1.0\n"
         "\n"
@@ -796,7 +815,7 @@ void testInitRunsAndOverrideWinsOverIt()
     GameObject* tuned = scene.createGameObject("Tuned");
 
     const char* script =
-        "class Spin:\n"
+        "class Spin(ScriptComponent):\n"
         "    def __init__(self):\n"
         "        self.speed = 60.0\n"
         "    def on_update(self, dt):\n"
@@ -834,7 +853,7 @@ void testClearOverrideRestoresTheDeclaredDefault()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class Revert:\n"
+        "class Revert(ScriptComponent):\n"
         "    def __init__(self):\n"
         "        self.speed = 60.0\n"
         "    def on_update(self, dt):\n"
@@ -866,7 +885,7 @@ void testOverridesSurviveSerializerRoundTrip()
         std::filesystem::temp_directory_path() / "radion_zen_behaviour_properties.py";
     {
         std::ofstream out(path, std::ios::binary | std::ios::trunc);
-        out << "class Stored:\n";
+        out << "class Stored(ScriptComponent):\n";
         out << "    def __init__(self):\n";
         out << "        self.speed = 1.0\n";
         out << "        self.lives = 1\n";
@@ -956,7 +975,7 @@ void testOnCollisionSeesOtherObjectName()
 
     ZenBehaviour* behaviour = watcher->addComponent<ZenBehaviour>();
     const char* script =
-        "class Watcher:\n"
+        "class Watcher(ScriptComponent):\n"
         "    def on_collision(self, other):\n"
         "        self.owner.set_name(other.get_name())\n";
     CHECK(behaviour->loadSource(script));
@@ -983,7 +1002,7 @@ void testCallCollisionPassesBeganFlag()
     ZenBehaviour* behaviour = watcher->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class BeganWatcher:\n"
+        "class BeganWatcher(ScriptComponent):\n"
         "    def on_collision(self, other, began):\n"
         "        if began:\n"
         "            self.owner.set_name(\"Began\")\n"
@@ -1014,7 +1033,7 @@ void testComponentBaseIsActive()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class ToggleLight:\n"
+        "class ToggleLight(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        light = self.node.get_component(Light)\n"
         "        if light.is_active():\n"
@@ -1042,7 +1061,7 @@ void testGetComponentByClass()
 
     ZenBehaviour* behaviour = lit->addComponent<ZenBehaviour>();
     const char* script =
-        "class Fetch:\n"
+        "class Fetch(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        found = self.node.get_component(Light)\n"
         "        if found != None:\n"
@@ -1076,7 +1095,7 @@ void testScriptDrivesRigidBody()
 
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
     const char* script =
-        "class Push:\n"
+        "class Push(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        rb = self.node.get_component<RigidBody>()\n"
         "        if rb == None:\n"
@@ -1126,7 +1145,7 @@ void testScriptCommandsAJointServo()
 
     ZenBehaviour* behaviour = arm->addComponent<ZenBehaviour>();
     const char* script =
-        "class Drive:\n"
+        "class Drive(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        j = self.node.get_component<Joint>()\n"
         "        if j == None:\n"
@@ -1164,7 +1183,7 @@ void testComponentHandleIsCached()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class Compare:\n"
+        "class Compare(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        first = self.node.get_component(Light)\n"
         "        second = self.node.get_component(Light)\n"
@@ -1195,7 +1214,7 @@ void testHandleForgottenWhenOwnerDies()
 
     ZenBehaviour* behaviour = holder->addComponent<ZenBehaviour>();
     const char* script =
-        "class Grab:\n"
+        "class Grab(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        other = self.scene.find(\"Target\")\n"
         "        self.light = other.get_component(Light)\n";
@@ -1226,7 +1245,7 @@ void testHandleSurvivesBetweenFrames()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class HoldLight:\n"
+        "class HoldLight(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        self.light = self.node.get_component(Light)\n"
         "    def on_update(self, dt):\n"
@@ -1257,7 +1276,7 @@ void testMeshRendererVisibleInReflections()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class HideFromReflections:\n"
+        "class HideFromReflections(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        r = self.node.get_component(MeshRenderer)\n"
         "        r.set_visible_in_reflections(False)\n";
@@ -1285,7 +1304,7 @@ void testMeshRendererSubmeshVisibility()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class HideSubmesh:\n"
+        "class HideSubmesh(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        r = self.node.get_component(MeshRenderer)\n"
         "        r.set_submesh_visible(2, False)\n"
@@ -1316,7 +1335,7 @@ void testMeshRendererCountsAreIntegers()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class CountSubmeshes:\n"
+        "class CountSubmeshes(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        r = self.node.get_component(MeshRenderer)\n"
         "        r.set_submesh_visible(1, False)\n"
@@ -1343,7 +1362,7 @@ void testMeshRendererSubmeshCount()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class CountSubmesh:\n"
+        "class CountSubmesh(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        r = self.node.get_component(MeshRenderer)\n"
         "        self.node.set_name(str(r.get_submesh_count()))\n";
@@ -1376,7 +1395,7 @@ void testMeshRendererSetsPrimitiveMesh()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class SetShapes:\n"
+        "class SetShapes(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        r = self.node.get_component(MeshRenderer)\n"
         "        r.set_box(1.0, 2.0, 3.0)\n"
@@ -1411,7 +1430,7 @@ void testGenericSpellingReachesTheSameNative()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class GenericCalls:\n"
+        "class GenericCalls(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        plain = self.node.get_component(Light)\n"
         "        generic = self.node.get_component<Light>()\n"
@@ -1437,7 +1456,7 @@ void testCharacterControllerTuning()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class TuneController:\n"
+        "class TuneController(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        c = self.node.get_component(CharacterController)\n"
         "        c.set_radius(0.75)\n"
@@ -1471,7 +1490,7 @@ void testCharacterControllerMoveReturnsResult()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class MoveController:\n"
+        "class MoveController(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        c = self.node.get_component(CharacterController)\n"
         "        result = c.move(Vec3(1.0, 0.0, 0.0))\n"
@@ -1498,7 +1517,7 @@ void testCharacterControllerMoveInputRoundTrip()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class InputController:\n"
+        "class InputController(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        c = self.node.get_component(CharacterController)\n"
         "        c.set_move_input(Vec3(2.0, 0.0, 3.0))\n"
@@ -1534,7 +1553,7 @@ void testVec3ArgumentTypeIsChecked()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class BadArgument:\n"
+        "class BadArgument(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        self.node.set_position(self.node)\n"
         "        c = self.node.get_component(CharacterController)\n"
@@ -1590,7 +1609,7 @@ void testAnimatorPlaysClipFromScript()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class PlayFromScript:\n"
+        "class PlayFromScript(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        a = self.node.get_component(Animator)\n"
         "        a.play(\"Move\")\n"
@@ -1626,7 +1645,7 @@ void testAnimatorPlayModeConstants()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class PlayModeConstants:\n"
+        "class PlayModeConstants(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        a = self.node.get_component(Animator)\n"
         "        a.play(\"Move\", PLAY_ONCE)\n";
@@ -1665,7 +1684,7 @@ void testAnimationLayerHandleSurvivesLayerGrowth()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class LayerGrowth:\n"
+        "class LayerGrowth(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        a = self.node.get_component(Animator)\n"
         "        l0 = a.get_layer(0)\n"
@@ -1711,7 +1730,7 @@ void testAnimationLayerTimeAndSeek()
 
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
     const char* script =
-        "class LayerSeek:\n"
+        "class LayerSeek(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        a = self.node.get_component(Animator)\n"
         "        l = a.get_layer(0)\n"
@@ -1756,7 +1775,7 @@ void testGameObjectHierarchyFromScript()
 
     ZenBehaviour* behaviour = parent->addComponent<ZenBehaviour>();
     const char* script =
-        "class HierarchyWalk:\n"
+        "class HierarchyWalk(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        count = self.node.get_child_count()\n"
         "        first = self.node.get_child(0)\n"
@@ -1815,7 +1834,7 @@ void testGameObjectDisposeIsDeferred()
 
     ZenBehaviour* behaviour = controller->addComponent<ZenBehaviour>();
     const char* script =
-        "class Disposer:\n"
+        "class Disposer(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        found = self.scene.find(\"Target\")\n"
         "        found.dispose()\n"
@@ -1850,7 +1869,7 @@ void testGameObjectAddAndRemoveComponent()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class RigCamera:\n"
+        "class RigCamera(ScriptComponent):\n"
         "    def on_update(self, dt):\n"
         "        if self.node.has_component(Camera):\n"
         "            self.node.remove_component(Camera)\n"
@@ -1891,7 +1910,7 @@ void testGameObjectGlobalTransform()
 
     ZenBehaviour* behaviour = child->addComponent<ZenBehaviour>();
     const char* script =
-        "class ReadTransform:\n"
+        "class ReadTransform(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        local = self.node.get_position()\n"
         "        world = self.node.get_global_position()\n"
@@ -1924,7 +1943,7 @@ void testSceneCreateWithParentAndReparent()
     ZenBehaviour* behaviour = controller->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class SpawnAndMove:\n"
+        "class SpawnAndMove(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        self.parent_a = self.scene.find(\"ParentA\")\n"
         "        self.parent_b = self.scene.find(\"ParentB\")\n"
@@ -1969,7 +1988,7 @@ void testReadGameObjectRejectsOtherHandles()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class BadDestroy:\n"
+        "class BadDestroy(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        cam = self.node.get_component(Camera)\n"
         "        result = self.scene.destroy(cam)\n"
@@ -1998,7 +2017,7 @@ void testCallEventInvokesOnEventHook()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class EventHandler:\n"
+        "class EventHandler(ScriptComponent):\n"
         "    def on_event(self, event, value):\n"
         "        self.owner.set_name(event)\n"
         "        self.owner.yaw(value)\n";
@@ -2031,7 +2050,7 @@ void testCallEventReturnsFalseWithoutOnEventHook()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class NoEventHook:\n"
+        "class NoEventHook(ScriptComponent):\n"
         "    def on_update(self, dt):\n"
         "        pass\n";
     CHECK(behaviour->loadSource(script));
@@ -2052,7 +2071,7 @@ void testCallFunctionInvokesNamedMethodAndHasFunctionSeesIt()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class Custom:\n"
+        "class Custom(ScriptComponent):\n"
         "    def take_damage(self, amount):\n"
         "        self.owner.yaw(amount)\n"
         "    def on_update(self, dt):\n"
@@ -2080,7 +2099,7 @@ void testCallFunctionFailsForUnknownName()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class Bare:\n"
+        "class Bare(ScriptComponent):\n"
         "    def on_update(self, dt):\n"
         "        pass\n";
     CHECK(behaviour->loadSource(script));
@@ -2140,7 +2159,8 @@ void testReloadIfChangedFalseWithoutFile()
     Scene scene;
     GameObject* object = scene.createGameObject("Inline");
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
-    CHECK(behaviour->loadSource("class Empty:\n    def on_start(self):\n        pass\n"));
+    CHECK(behaviour->loadSource(
+        "class Empty(ScriptComponent):\n    def on_start(self):\n        pass\n"));
 
     CHECK(behaviour->sourceTimestamp() == 0);
     CHECK(!behaviour->reloadIfChanged());
@@ -2187,7 +2207,7 @@ void testGameObjectHandleSurvivesOwnerDestruction()
 
     ZenBehaviour* behaviour = holder->addComponent<ZenBehaviour>();
     const char* script =
-        "class HoldTarget:\n"
+        "class HoldTarget(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        self.target = self.scene.find(\"Target\")\n"
         "    def on_update(self, dt):\n"
@@ -2227,7 +2247,7 @@ void testComponentHandleSurvivesComponentRemoval()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class HoldLightHandle:\n"
+        "class HoldLightHandle(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        self.light = self.node.get_component(Light)\n"
         "    def on_update(self, dt):\n"
@@ -2266,7 +2286,7 @@ void testAnimationLayerHandleSurvivesAnimatorRemoval()
     ZenBehaviour* behaviour = object->addComponent<ZenBehaviour>();
 
     const char* script =
-        "class HoldLayerHandle:\n"
+        "class HoldLayerHandle(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        a = self.node.get_component(Animator)\n"
         "        self.layer = a.get_layer(0)\n"
@@ -2307,7 +2327,7 @@ void testGameObjectHandleFollowsIdNotPointer()
 
     ZenBehaviour* behaviour = holder->addComponent<ZenBehaviour>();
     const char* script =
-        "class HoldTarget:\n"
+        "class HoldTarget(ScriptComponent):\n"
         "    def on_start(self):\n"
         "        self.target = self.scene.find(\"Target\")\n"
         "    def on_update(self, dt):\n"
@@ -2342,6 +2362,7 @@ int main()
     testScriptDoesNotRunInEditorMode();
     testClassWithOnlyOneHookLoadsFine();
     testScriptWithNoBehaviourClassFailsToLoad();
+    testClassWithoutScriptComponentBaseFailsToLoad();
     testScriptErrorIsCapturedNotThrown();
     testGameObjectTransformAndVec3Arithmetic();
     testSceneFindAndCreateBindings();

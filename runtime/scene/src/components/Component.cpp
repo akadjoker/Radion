@@ -15,7 +15,10 @@ bool componentTypeAllowsMultiple(ComponentType type)
     case ComponentType::TiledTerrain:
     case ComponentType::VoxelWorld:
     case ComponentType::CharacterController:
-    case ComponentType::RigidBody: return false;
+    case ComponentType::RigidBody:
+    case ComponentType::Vehicle:
+    case ComponentType::Motorcycle:
+    case ComponentType::SkidMarks: return false;
     default: return true;
     }
 }

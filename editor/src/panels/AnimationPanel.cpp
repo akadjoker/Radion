@@ -161,10 +161,9 @@ void AnimationPanel::drawPlayback(Animator& animator)
     }
 }
 
-// The one always-visible control here, same job as Lumix's own "Preview"
-// checkbox on its Animable property grid (animation_plugins.cpp) - primary
-// action up front, everything it unlocks tucked behind CollapsingHeaders
-// below rather than flowing loose in one long column.
+// The one always-visible control here: the primary action up front, and
+// everything it unlocks tucked behind CollapsingHeaders below rather than
+// flowing loose in one long column.
 void AnimationPanel::drawPoseEditor(Animator& animator)
 {
     const Skeleton* skeleton = animator.skeleton();
@@ -189,19 +188,12 @@ void AnimationPanel::drawPoseEditor(Animator& animator)
 
     EditorApplication::AnimationPoseTarget& target = app().animationPoseTarget();
 
-    if (ImGui::CollapsingHeader("Bones && IK Chains", ImGuiTreeNodeFlags_DefaultOpen))
-        drawBonesAndChains(animator, *skeleton, target);
-
-    // Closed by default - authoring a new clip is the rarer, more deliberate
-    // action of the two (posing/scrubbing is what most sessions here are
-    // for), same reasoning Lumix's own Transformation dump collapses by
-    // default under its Preview/Time pair.
-    if (ImGui::CollapsingHeader("Author Clip"))
-        drawClipAuthoring(animator, *skeleton, target);
+    if (ImGui::CollapsingHeader("Bones", ImGuiTreeNodeFlags_DefaultOpen))
+        drawBones(*skeleton, target);
 }
 
-void AnimationPanel::drawBonesAndChains(Animator& animator, const Skeleton& skeleton,
-                                        EditorApplication::AnimationPoseTarget& target)
+void AnimationPanel::drawBones(const Skeleton& skeleton,
+                               EditorApplication::AnimationPoseTarget& target)
 {
     ImGui::TextUnformatted("Bones");
     ImGui::BeginChild("AnimationPanelBones", ImVec2(0.0f, 150.0f), true);
@@ -217,109 +209,9 @@ void AnimationPanel::drawBonesAndChains(Animator& animator, const Skeleton& skel
         ImGui::PopID();
     }
     ImGui::EndChild();
-
-    ImGui::TextUnformatted("IK Chains");
-    ImGui::BeginDisabled(target.bone < 0);
-    if (ImGui::Button(ICON_MDI_PLUS " Add Chain From Selected Bone"))
-    {
-        IKChain chain;
-        chain.tipBone = target.bone;
-        glm::vec3 modelPosition;
-        if (animator.boneGlobalPosition(target.bone, modelPosition) && animator.owner())
-            chain.target =
-                glm::vec3(animator.owner()->globalTransform() * glm::vec4(modelPosition, 1.0f));
-        target.ikChain = static_cast<s32>(animator.addIKChain(chain));
-        target.bone = -1;
-    }
-    ImGui::EndDisabled();
-    ImGui::BeginChild("AnimationPanelChains", ImVec2(0.0f, 90.0f), true);
-    for (u32 i = 0; i < animator.ikChainCount(); ++i)
-    {
-        IKChain* chain = animator.ikChain(i);
-        if (!chain)
-            continue;
-        char label[96];
-        const char* tipName = chain->tipBone >= 0 &&
-                                     static_cast<u32>(chain->tipBone) < skeleton.boneCount()
-                                 ? skeleton.bone(static_cast<u32>(chain->tipBone)).name.c_str()
-                                 : "?";
-        std::snprintf(label, sizeof(label), "Chain %u - tip: %s, length: %u", i, tipName,
-                     chain->length);
-        ImGui::PushID(static_cast<int>(i));
-        const bool selected = target.ikChain == static_cast<s32>(i);
-        if (ImGui::Selectable(label, selected))
-        {
-            target.ikChain = static_cast<s32>(i);
-            target.bone = -1;
-        }
-        ImGui::PopID();
-    }
-    ImGui::EndChild();
-}
-
-void AnimationPanel::drawClipAuthoring(Animator& animator, const Skeleton& skeleton,
-                                       EditorApplication::AnimationPoseTarget& target)
-{
-    ImGui::InputText("Name", mClipName, sizeof(mClipName));
-    if (ImGui::Button(ICON_MDI_FILE_PLUS " New Clip"))
-    {
-        mClip = AnimationClip();
-        mClip.setName(mClipName);
-        mHasClip = true;
-        mTime = 0.0f;
-    }
-
-    if (!mHasClip)
-        return;
-
-    ImGui::Text("%d bone track(s), %.2fs", static_cast<int>(mClip.tracks().size()),
-               static_cast<double>(mClip.duration()));
-    ImGui::DragFloat("Time (s)", &mTime, 0.05f, 0.0f, 3600.0f, "%.2f");
-
-    ImGui::BeginDisabled(target.bone < 0 && target.ikChain < 0);
-    if (ImGui::Button(ICON_MDI_KEY_PLUS " Set Key"))
-    {
-        if (target.bone >= 0)
-            mClip.setKeyframe(target.bone, mTime, animator.localPose()[target.bone]);
-        else if (target.ikChain >= 0)
-        {
-            IKChain* chain = animator.ikChain(static_cast<u32>(target.ikChain));
-            if (chain && chain->tipBone >= 0)
-            {
-                s32 bone = skeleton.bone(static_cast<u32>(chain->tipBone)).parent;
-                for (u32 link = 0; link < chain->length && bone >= 0; ++link)
-                {
-                    mClip.setKeyframe(bone, mTime, animator.localPose()[static_cast<u32>(bone)]);
-                    bone = skeleton.bone(static_cast<u32>(bone)).parent;
-                }
-            }
-        }
-    }
-    ImGui::EndDisabled();
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Bakes the selected bone's current pose - or every bone the selected "
-                          "IK chain touches - into this clip at Time.");
-
-    ImGui::SameLine();
-    if (ImGui::Button(ICON_MDI_CONTENT_SAVE " Save As..."))
-    {
-        mSaveDialog.Open(ImGuiFileDialog::Mode::SaveFile, RADION_ASSET_DIR,
-                         std::string(mClipName) + ".ranim");
-        mSavePending = true;
-    }
-    if (mSavePending && mSaveDialog.Render(RADION_ASSET_DIR, RADION_ASSET_DIR, RADION_ASSET_DIR))
-    {
-        const ImGuiFileDialog::Result result = mSaveDialog.ConsumeResult();
-        mSavePending = false;
-        if (result.accepted)
-        {
-            mClip.setName(mClipName);
-            if (RadionSkeletonIO::saveAnimation(result.path.string(), skeleton, mClip))
-                Log::info("AnimationPanel: saved '%s'", result.path.string().c_str());
-            else
-                Log::error("AnimationPanel: could not save '%s'", result.path.string().c_str());
-        }
-    }
+        ImGui::SetTooltip("Selecting a bone points the viewport gizmo at it. IK chains live in "
+                          "the Dope Sheet, which is where posing and keyframing happen.");
 }
 
 } // namespace Radion

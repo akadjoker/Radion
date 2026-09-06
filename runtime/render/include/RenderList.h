@@ -23,8 +23,8 @@ enum class RenderLightType : u32
 };
 
 // Bit positions match ENTITY_FLAG_* in the GLSL shaders exactly (lit.frag,
-// volumetric_spot.comp), which in turn match the reference's Wicked-derived
-// layout - bit 0 is deliberately left unused so this stays lined up.
+// volumetric_spot.comp), which in turn match the reference's layout - bit 0
+// is deliberately left unused so this stays lined up.
 enum RenderLightFlags : u32
 {
     RenderLightCastShadow = 1 << 1,
@@ -93,6 +93,17 @@ struct RenderInstance
     const std::vector<glm::mat4>* palette = nullptr;
     const std::vector<glm::mat4>* prevPalette = nullptr;
     RenderProbe probe;
+
+    // Which of Renderer::executeReflection()'s planes this instance reads,
+    // for a MaterialMirror/MaterialRefraction surface - -1 means "none
+    // assigned". Not knowable at submit() time (the plane list is only
+    // decided afterward, once every Mirror/Water surface in the frame has
+    // been seen), so this starts unset and Renderer writes it in after the
+    // fact through RenderList::setReflectionIndex() - never through the
+    // material, which is shared across instances and already fully spoken
+    // for by every other technique that authors a .material file (see
+    // Material.h's own note by kReflectionTargetName).
+    s32 reflectionIndex = -1;
 };
 
 // 16 bytes, and it has to stay that way: the sort moves these around, so
@@ -224,6 +235,17 @@ public:
     const RenderInstance& instance(u32 index) const
     {
         return mInstances[index];
+    }
+
+    // The one field on RenderInstance every other piece of it never touches
+    // after submit() - see RenderInstance::reflectionIndex. Renderer calls
+    // this once it has decided the frame's reflection planes, after every
+    // packet has already been submitted and sorted; nothing else mutates an
+    // instance post-submission, which is why this is its own narrow setter
+    // rather than a general non-const instance() accessor.
+    void setReflectionIndex(u32 index, s32 reflectionIndex)
+    {
+        mInstances[index].reflectionIndex = reflectionIndex;
     }
 
     // Contiguous and in instance order, so it uploads as one block.

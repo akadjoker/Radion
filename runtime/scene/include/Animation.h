@@ -29,6 +29,12 @@ public:
 
     const Skeleton* skeleton() const;
     const std::vector<LocalPose>& localPose() const;
+    // Pose authored by animation/FK before IK is applied. In pose-edit mode
+    // this stays stable while localPose() contains the solved result, so an
+    // unreachable target cannot accumulate another constrained rotation on
+    // every frame. Scene serialization stores this pose and lets IK rebuild
+    // the final one after loading.
+    const std::vector<LocalPose>& authoredPose() const;
     const std::vector<glm::mat4>& globalPose() const;
     const std::vector<glm::mat4>& palette() const;
     const std::vector<glm::mat4>& prevPalette() const;
@@ -40,6 +46,10 @@ public:
     u32 addIKChain(const IKChain& chain);
     IKChain* ikChain(u32 index);
     u32 ikChainCount() const;
+    // Drops one chain; every chain after it shifts down by one, so an index
+    // held across this call refers to a different chain afterwards. False
+    // (no-op) for an index that does not exist.
+    bool removeIKChain(u32 index);
     void clearIKChains();
 
     // Model-space position of a bone in the pose as it stands, for a caller
@@ -91,6 +101,10 @@ public:
     // Out-of-range bone is a no-op.
     void setBoneLocalPose(u32 bone, const LocalPose& pose);
 
+    // Binds every layer whose play() has not been followed by an update() yet.
+    // Call before reading a layer's duration or progress from outside update().
+    void resolvePendingClips();
+
 private:
     friend class GameObject;
 
@@ -101,6 +115,7 @@ private:
     AnimationSetHandle mAnimations;
     std::vector<AnimationLayer> mLayers;
     std::vector<LocalPose> mLocalPose;
+    std::vector<LocalPose> mAuthoredPose;
     std::vector<LocalPose> mScratch;
     std::vector<glm::mat4> mGlobalPose;
     std::vector<glm::mat4> mPalette;

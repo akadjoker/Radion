@@ -48,6 +48,8 @@ enum class MeshSource : u8
     Torus,
     HillsPlane,  // + heightmap image
     Heightfield, // + heightmap image
+    Ellipse,     // radiusX == radiusZ is a circle
+    WallPlane,   // same grid as Plane, standing in the XY plane instead of XZ
 };
 
 // What a mesh is, said as the recipe that builds it rather than as a handle.
@@ -70,6 +72,11 @@ struct MeshDesc
     static MeshDesc fromFile(const std::string& file);
     static MeshDesc box(const glm::vec3& size, u32 segX = 1, u32 segY = 1, u32 segZ = 1);
     static MeshDesc plane(f32 width, f32 depth, u32 segX, u32 segZ, f32 uvTiles);
+    // Same grid as plane(), upright in the XY plane instead of flat in XZ -
+    // a cloth or curtain wants its top row spread out in world Y, which a
+    // flat plane never has without being rotated first.
+    static MeshDesc wallPlane(f32 width, f32 height, u32 segX, u32 segY, f32 uvTiles);
+    static MeshDesc ellipse(f32 radiusX, f32 radiusZ, u32 segments, f32 uvTiles);
     static MeshDesc sphere(f32 radius, u32 rings, u32 slices);
     static MeshDesc cylinder(f32 radius, f32 height, u32 slices);
     static MeshDesc cone(f32 radius, f32 height, u32 slices);
@@ -358,6 +365,12 @@ public:
     // XZ plane at y=0, segX/segZ subdivisions - needed for per-vertex
     // displacement or per-quad lighting detail.
     MeshHandle createPlane(f32 width, f32 depth, u32 segX = 1, u32 segZ = 1, f32 uvTiles = 1.0f);
+    MeshHandle createWallPlane(f32 width, f32 height, u32 segX = 1, u32 segY = 1,
+                              f32 uvTiles = 1.0f);
+
+    // XZ disc/ellipse at y=0, a fan of `segments` triangles from the centre -
+    // radiusX == radiusZ is a circle, unequal radii an ellipse.
+    MeshHandle createEllipse(f32 radiusX, f32 radiusZ, u32 segments = 32, f32 uvTiles = 1.0f);
 
     // UV sphere centred at the origin.
     MeshHandle createSphere(f32 radius, u32 rings = 16, u32 slices = 24);

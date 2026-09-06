@@ -1,4 +1,4 @@
-class RunnerSpin:
+class RunnerSpin(ScriptComponent):
     speed = 32.0
 
     def __init__(self):

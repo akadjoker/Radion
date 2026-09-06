@@ -27,6 +27,31 @@ struct Bone
     glm::mat4 inverseBind = glm::mat4(1.0f);
 };
 
+// The bones a humanoid rig is expected to have, by the part of the body they
+// drive rather than by whatever the exporter chose to call them. Anything
+// that needs to know which bone is a thigh - a ragdoll build, a leg IK chain -
+// asks for the role and gets an index, so no consumer matches names itself.
+enum class HumanoidBone : u8
+{
+    Hips,
+    Spine,
+    Neck,
+    Head,
+    LeftUpperArm,
+    LeftLowerArm,
+    LeftHand,
+    RightUpperArm,
+    RightLowerArm,
+    RightHand,
+    LeftUpperLeg,
+    LeftLowerLeg,
+    LeftFoot,
+    RightUpperLeg,
+    RightLowerLeg,
+    RightFoot,
+    Count
+};
+
 class Skeleton
 {
 public:
@@ -34,6 +59,19 @@ public:
     u32 boneCount() const;
     const Bone& bone(u32 index) const;
     s32 findBone(const char* name) const;
+
+    // Index of the bone filling this role, or -1 on a rig that has none.
+    // Resolved once by finalize().
+    s32 humanoidBone(HumanoidBone role) const;
+
+    // The role this bone fills, or HumanoidBone::Count when it fills none -
+    // the reverse lookup, for a walk that has a bone index in hand and needs
+    // to know what it is.
+    HumanoidBone humanoidRole(s32 bone) const;
+
+    // Whether enough of the roles resolved for this to be treated as a
+    // humanoid rig at all.
+    bool isHumanoid() const;
 
     bool addBone(const std::string& name, s32 parent, const glm::mat4& bindLocal,
                  const glm::mat4& inverseBind);
@@ -43,8 +81,11 @@ public:
                   std::vector<glm::mat4>& palette) const;
 
 private:
+    void resolveHumanoidBones();
+
     std::vector<Bone> mBones;
     std::vector<u16> mOrder;
+    s32 mHumanoidBones[static_cast<usize>(HumanoidBone::Count)] = {};
 };
 
 // ------------------------------------------------------------ inverse kinematics
@@ -58,11 +99,9 @@ struct IKConstraint
     glm::vec3 minimum = glm::vec3(0.0f);
     glm::vec3 maximum = glm::vec3(0.0f);
 
-    // The reference's own numbers, kept verbatim - see IKSolver's comment for
-    // why the bone-to-preset mapping is the caller's job here and not a table
-    // inside the solver.
     static IKConstraint thigh();
     static IKConstraint knee();
+    static IKConstraint elbow();
 
     // For skeletons whose knee bends the other way: the reference swaps min
     // with max rather than negating anything.
@@ -93,6 +132,12 @@ struct IKChain
     // the same order the solver walks. Left disabled, that link takes the
     // plain shortest rotation instead.
     IKConstraint constraints[MaxLinks];
+
+    // Fills in limits for humanoid thigh, knee, and elbow links, asking the
+    // skeleton for the role of each bone the solver will rotate. Hinge limits
+    // give straight knees and elbows a stable bending direction.
+    // Returns how many links it constrained.
+    u32 applyHumanoidConstraints(const Skeleton& skeleton, bool kneeBendsBackwards = false);
 };
 
 class IKSolver

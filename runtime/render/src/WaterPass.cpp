@@ -100,9 +100,6 @@ void WaterPass::execute(const FrameContext& frame)
     gpu.updateBuffer(mCameraBuffer, 0, sizeof(CameraBlock), &camera);
     gpu.bindUniform(BindingCamera, mCameraBuffer);
 
-    gpu.updateBuffer(mReflectionCameraBuffer, 0, sizeof(glm::mat4), &frame.reflectionViewProj);
-    gpu.bindUniform(BindingReflectionCamera, mReflectionCameraBuffer);
-
     const EnvironmentBlock environment = environmentForFrame(frame);
     gpu.updateBuffer(mEnvironmentBuffer, 0, sizeof(EnvironmentBlock), &environment);
     gpu.bindUniform(BindingEnvironment, mEnvironmentBuffer);
@@ -119,11 +116,6 @@ void WaterPass::execute(const FrameContext& frame)
     gpu.updateBuffer(mWaterBuffer, 0, sizeof(WaterBlock), &water);
     gpu.bindUniform(BindingWater, mWaterBuffer);
 
-    // Always bind something: an unbound slot keeps whatever the previous
-    // pass left there, which is how the water shader ended up reading a
-    // normal map or an atlas page as if it were the sky.
-    const TextureHandle reflection = assets.resolveRenderTarget(hashName(kReflectionTargetName));
-    gpu.bindTexture(BindingReflection, reflection.valid() ? reflection : mFallbackBlack);
     gpu.bindTexture(BindingRefraction, hasRefraction ? refraction : mFallbackBlack);
     // Black reads as the near plane, so without a copy every pixel comes out
     // at zero depth - shallow everywhere, which switches the surface off
@@ -148,6 +140,29 @@ void WaterPass::execute(const FrameContext& frame)
         const Material& material = *instance.material;
         gpu.setPipeline(instance.pipeline);
         gpu.bindUniform(BindingMaterial, material.paramsBuffer);
+
+        // This surface's own reflection plane, on the RenderInstance rather
+        // than the Material - see RenderInstance::reflectionIndex for why: a
+        // Water material is shared across every plane using it, authored
+        // through the same .material path as everything else (uvAnimation
+        // included), and the index is only decided per-instance once
+        // Renderer::executeReflection() has seen the whole frame. -1 (never
+        // assigned) falls back to plane 0. Bound every draw, not cached: a
+        // handful of water planes is not worth a run-length check the way
+        // ForwardPass's thousands of Mirror batches are.
+        const u32 reflectionIndex =
+            instance.reflectionIndex >= 0 ? static_cast<u32>(instance.reflectionIndex) : 0u;
+        const glm::mat4 reflectionViewProj = reflectionIndex < frame.reflectionPlaneCount
+                                                 ? frame.reflectionViewProjections[reflectionIndex]
+                                                 : glm::mat4(1.0f);
+        gpu.updateBuffer(mReflectionCameraBuffer, 0, sizeof(glm::mat4), &reflectionViewProj);
+        gpu.bindUniform(BindingReflectionCamera, mReflectionCameraBuffer);
+        // Always bind something: an unbound slot keeps whatever the previous
+        // pass left there, which is how the water shader ended up reading a
+        // normal map or an atlas page as if it were the sky.
+        const TextureHandle reflection =
+            assets.resolveRenderTarget(hashName(reflectionTargetName(reflectionIndex).c_str()));
+        gpu.bindTexture(BindingReflection, reflection.valid() ? reflection : mFallbackBlack);
 
         // The ripple noise is the one texture the surface owns itself, so it
         // comes off the material rather than from a target published upstream.

@@ -356,6 +356,32 @@ constexpr const char* kRefractionTargetName = "Refraction";
 // the column under each of its pixels is.
 constexpr const char* kRefractionDepthTargetName = "RefractionDepth";
 
+// One reflection plane per index, Renderer::executeReflection() publishes
+// each under this - index 0 keeps kReflectionTargetName itself, unchanged
+// from before N planes existed, so the single-plane case resolves under the
+// exact name it always has. ForwardPass/WaterPass/OceanRender each resolve
+// through this rather than building the name themselves, so the publisher
+// and every reader agree by construction.
+//
+// Which index a given surface reads is NOT a material property - see
+// RenderInstance::reflectionIndex (Mirror/Water) and OceanDrawCommand::
+// reflectionIndex (Ocean). Every field on MaterialParams already means
+// something to some shader this material can compile through (custom0/
+// custom1/surface/sequence to lit.frag directly, uvAnim to the generic
+// uvAnimation authoring path parsed for any material - see MaterialParser.inl
+// - even where lit.frag itself never reads it), and a Material is shared
+// across every instance drawing it while two Mirror props using the same one
+// can legitimately reflect different planes. The index is per-instance,
+// decided by the Renderer only after every candidate in the frame has been
+// seen, and written back onto the instance/command that asked for it - never
+// onto the Material.
+inline std::string reflectionTargetName(u32 index)
+{
+    if (index == 0)
+        return kReflectionTargetName;
+    return std::string(kReflectionTargetName) + std::to_string(index);
+}
+
 // Which optional shader code a pipeline was compiled with, on top of `kind`.
 // Kept out of MaterialFlags (bits 0-8): those are authored intent, these are
 // derived from what the material actually has attached (a texture, e.g.) and

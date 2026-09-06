@@ -3,6 +3,7 @@
 
 #include "EditorPanel.h"
 #include "ImGuiFileDialog.h"
+#include "RigBuilder.h"
 
 #include <glm/vec3.hpp>
 #include <string>
@@ -31,6 +32,7 @@ private:
         Cube,
         Sphere,
         Plane,
+        WallPlane,
         Cylinder,
         Cone,
         Capsule,
@@ -89,6 +91,28 @@ private:
         f32 spacing = 1.0f;
     };
 
+    enum class RigKind : u8
+    {
+        RoboticArm,
+        VerticalLift,
+        SlidingDoor,
+        SwingDoor
+    };
+
+    // One popup for every rig kind, the same way PendingPrimitive covers every
+    // primitive shape - only the one setup struct matching mKind is ever read,
+    // the other three just sit unused until their own kind is picked.
+    struct PendingRig
+    {
+        bool open = false;
+        RigKind kind = RigKind::RoboticArm;
+        GameObject* parent = nullptr;
+        RoboticArmSetup arm;
+        VerticalLiftSetup lift;
+        SlidingDoorSetup slidingDoor;
+        SwingDoorSetup swingDoor;
+    };
+
     void drawCreateMenu(GameObject* parent);
     void drawObjectActions();
     void drawSearchField();
@@ -103,6 +127,8 @@ private:
     void drawPendingOceanPopup();
     void drawPendingGridDuplicatePopup();
     void queuePendingPrimitive(PrimitiveKind kind, GameObject* parent);
+    void drawPendingRigPopup();
+    void queuePendingRig(RigKind kind, GameObject* parent);
 
     // "Save as Prefab..." on a Hierarchy node's context menu - mSavePrefabSource
     // is the object id the dialog was opened for, looked back up through
@@ -137,6 +163,7 @@ private:
     PendingTerrain mPendingTerrain;
     PendingOcean mPendingOcean;
     PendingGridDuplicate mPendingGridDuplicate;
+    PendingRig mPendingRig;
     std::string mSearch;
     // Selection commits on mouse release, not press: a press that turns into
     // a drag must keep the current object in the Inspector, or its drop

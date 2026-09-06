@@ -21,6 +21,7 @@
 #include "TreeRender.h"
 #include "WaterPass.h"
 
+#include <chrono>
 #include <glm/gtc/matrix_transform.hpp>
 
 namespace Radion
@@ -318,47 +319,103 @@ const char* Renderer::reflectionSource() const
     return mReflectionSource;
 }
 
+const ReflectionStats* Renderer::reflectionStats() const
+{
+    return &mReflectionStats;
+}
+
+namespace
+{
+
+// One surface's worth of what executeReflection() needs to render its plane:
+// gathered in a first pass over the frame (MaterialMirror surfaces, then the
+// Ocean queue, then every Water packet) and rendered in a second, so the
+// gather can decide the whole list - and therefore mReflectionStats - before
+// a single pass runs.
+
+// Where a candidate came from - what writeBackReflectionIndex() below needs
+// to know to tag the right RenderInstance/OceanDrawCommand once its plane's
+// index is decided. The index cannot live on the Material: it is shared
+// across every instance drawing it and already fully claimed by every
+// .material author (see Material.h's own note by kReflectionTargetName) - it
+// belongs to this one instance's submission instead, written back after the
+// fact since the plane list is only decided once every candidate in the
+// frame has been seen.
+enum class ReflectionOrigin : u8
+{
+    Mirror, // instanceIndex is frame.list's packet.instance
+    Water,  // instanceIndex is frame.list's packet.instance
+    Ocean   // instanceIndex is this command's index in OceanDraws().commands()
+};
+
+struct ReflectionCandidate
+{
+    glm::vec3 planePoint = glm::vec3(0.0f);
+    glm::vec3 planeNormal = glm::vec3(0.0f, 1.0f, 0.0f);
+    f32 resolutionScale = 0.5f;
+    f32 fovZoom = 1.0f;
+    f32 farPlaneOverride = 0.0f;
+    bool haveMirrorRect = false;
+    glm::vec3 mirrorCornerBL = glm::vec3(0.0f);
+    glm::vec3 mirrorCornerBR = glm::vec3(0.0f);
+    glm::vec3 mirrorCornerTL = glm::vec3(0.0f);
+    const char* source = "none";
+    std::string materialName;
+    u32 materialFlags = 0;
+    ReflectionOrigin origin = ReflectionOrigin::Mirror;
+    u32 instanceIndex = 0;
+};
+
+// Tags the RenderInstance or OceanDrawCommand `candidate` came from with the
+// plane index it was assigned - see RenderInstance::reflectionIndex and
+// OceanDrawCommand::reflectionIndex. ForwardPass/WaterPass/OceanRender read
+// it from there, never from the material, so a Mirror or Water surface with
+// its own UV animation still animates correctly: uvAnim keeps meaning
+// whatever the .material file says, and this index lives beside it, not
+// inside it.
+//
+// frame.list is `const RenderList*` for every other reader of a FrameContext
+// - the one deliberate exception is the mutable RenderList* Engine actually
+// owns behind it (see Engine::mRenderList), and executeReflection() is one of
+// the few callers with a legitimate reason to reach through that view: the
+// index cannot be known until every candidate in the frame has been seen,
+// which is after the list was already built and handed over as const.
+void writeBackReflectionIndex(FrameContext& frame, const ReflectionCandidate& candidate, u32 index)
+{
+    switch (candidate.origin)
+    {
+    case ReflectionOrigin::Mirror:
+    case ReflectionOrigin::Water:
+        if (frame.list)
+            const_cast<RenderList*>(frame.list)->setReflectionIndex(candidate.instanceIndex,
+                                                                    static_cast<s32>(index));
+        break;
+    case ReflectionOrigin::Ocean:
+        OceanDraws().setReflectionIndex(candidate.instanceIndex, index);
+        break;
+    }
+}
+
+} // namespace
+
 bool Renderer::executeReflection(ShadowCasterSource& casters, FrameContext& frame)
 {
-    mReflectionSource = "none";
-    // The plane to mirror through comes from whatever asked for a
-    // reflection, tried in this order: a MaterialMirror surface first -
-    // arbitrary orientation, deliberately placed - then an Ocean off its own
-    // queue, then a Water plane off the frame's refraction packets, both of
-    // which have only ever been horizontal. Reading it here rather than
-    // taking it as an argument is what keeps this out of the caller's hands.
+    // Every surface that wants a reflection this frame, gathered before any
+    // pass runs: a MaterialMirror surface - arbitrary orientation,
+    // deliberately placed - for every one found (no longer just the first),
+    // then an Ocean off its own queue, then every Water plane off the frame's
+    // refraction packets, the last two only ever horizontal. Reading the list
+    // here rather than taking it as an argument is what keeps this out of the
+    // caller's hands.
     //
-    // One plane, not one per surface: a second mirrored pass costs the scene
-    // again, and two reflective surfaces that disagree in one shot is not
-    // what this is for. The first one found wins, and a scene that needs
-    // otherwise wants a probe, not this.
-    glm::vec3 planePoint(0.0f);
-    glm::vec3 planeNormal(0.0f, 1.0f, 0.0f);
-    // custom0.y - the Inspector's Quality combo, 0 meaning "not set, use the
-    // 0.5 default" so a mirror saved before this field existed still renders
-    // exactly as it always has.
-    f32 resolutionScale = 0.5f;
-    // custom0.w - the Inspector's Zoom slider, now a creative multiplier on
-    // top of the fitted frustum below rather than the only thing standing
-    // between a mirror and running off its own edges. 0 or 1 means "leave
-    // the fitted frustum alone".
-    f32 fovZoom = 1.0f;
-    // Set only for a MaterialMirror plane (never for Water/Ocean, which have
-    // no fixed rectangle to fit): world-space corners of the mirror's own
-    // quad, bottom-left/bottom-right/top-left, used below to build a
-    // frustum cropped to exactly this rectangle (Kooima's generalized
-    // perspective projection - the "portal camera" technique) instead of
-    // reusing the main camera's own FOV, which only ever covered a mirror
-    // as large as what that camera happened to see from here. Without this
-    // a mirror ran off its own edges when large/close, and panned/smeared
-    // as the main camera turned, since the reflected view direction was
-    // borrowed from it instead of aimed at the mirror itself.
-    bool haveMirrorRect = false;
-    glm::vec3 mirrorCornerBL(0.0f), mirrorCornerBR(0.0f), mirrorCornerTL(0.0f);
-    // custom1.x - the Inspector's Far Plane field. 0 means "not set", auto
-    // below (twice the distance to the mirror, floored at 5000).
-    f32 farPlaneOverride = 0.0f;
-    bool wanted = false;
+    // One pass per candidate, not one overall: a mirrored pass costs the
+    // scene again per surface, which is the price N reflective surfaces were
+    // decided to be worth. A scene that wants every reflective surface to
+    // agree in one shot wants a probe, not this.
+    std::vector<ReflectionCandidate> candidates;
+    // Reset every frame: these are read by the DebugPanel as this frame's
+    // count, not a running total.
+    mReflectionStats = ReflectionStats();
 
     if (frame.list)
     {
@@ -369,6 +426,8 @@ bool Renderer::executeReflection(ShadowCasterSource& casters, FrameContext& fram
                 const RenderInstance& instance = frame.list->instance(packet.instance);
                 if (!instance.material || !(instance.material->flags & MaterialMirror))
                     continue;
+
+                ++mReflectionStats.requested;
 
                 // The whole scene is about to be rendered a second time for
                 // this one surface, so it has to be worth a second pass.
@@ -390,81 +449,160 @@ bool Renderer::executeReflection(ShadowCasterSource& casters, FrameContext& fram
                         const f32 distance = glm::length(world.center() - frame.cameraPosition);
                         if (distance > world.radius() &&
                             world.radius() / distance < kMinMirrorApparentSize)
+                        {
+                            ++mReflectionStats.culledBySize;
                             continue;
+                        }
                     }
                 }
 
+                ReflectionCandidate candidate;
                 // Translation and local +Y of the mirror's own model matrix -
                 // the same normal convention buildPlane() gives an ordinary
                 // Plane mesh, so rotating the GameObject in the editor is
                 // all it takes to aim the mirror anywhere.
                 const glm::mat4& model = frame.list->models()[packet.instance];
-                planePoint = glm::vec3(model[3]);
-                planeNormal = glm::normalize(glm::vec3(model[1]));
+                candidate.planePoint = glm::vec3(model[3]);
+                candidate.planeNormal = glm::normalize(glm::vec3(model[1]));
                 if (instance.material->params.custom0.y > 0.0f)
-                    resolutionScale = instance.material->params.custom0.y;
+                    candidate.resolutionScale = instance.material->params.custom0.y;
                 if (instance.material->params.custom0.w > 0.0f)
-                    fovZoom = instance.material->params.custom0.w;
+                    candidate.fovZoom = instance.material->params.custom0.w;
                 if (instance.material->params.custom1.x > 0.0f)
-                    farPlaneOverride = instance.material->params.custom1.x;
+                    candidate.farPlaneOverride = instance.material->params.custom1.x;
                 if (const Mesh* mirrorMesh = Assets().getMesh(instance.mesh))
                 {
                     // buildPlane()'s own layout: XZ at y=0, so the AABB's
                     // min/max X/Z corners are exactly the quad's corners.
                     const glm::vec3& min = mirrorMesh->bounds.min;
                     const glm::vec3& max = mirrorMesh->bounds.max;
-                    mirrorCornerBL = glm::vec3(model * glm::vec4(min.x, 0.0f, min.z, 1.0f));
-                    mirrorCornerBR = glm::vec3(model * glm::vec4(max.x, 0.0f, min.z, 1.0f));
-                    mirrorCornerTL = glm::vec3(model * glm::vec4(min.x, 0.0f, max.z, 1.0f));
-                    haveMirrorRect = true;
+                    candidate.mirrorCornerBL = glm::vec3(model * glm::vec4(min.x, 0.0f, min.z, 1.0f));
+                    candidate.mirrorCornerBR = glm::vec3(model * glm::vec4(max.x, 0.0f, min.z, 1.0f));
+                    candidate.mirrorCornerTL = glm::vec3(model * glm::vec4(min.x, 0.0f, max.z, 1.0f));
+                    candidate.haveMirrorRect = true;
                 }
-                wanted = true;
-                mReflectionSource = "mirror";
-                mReflectionMaterialName = instance.material->name;
-                mReflectionMaterialFlags = instance.material->flags;
-                break;
+                candidate.source = "mirror";
+                candidate.materialName = instance.material->name;
+                candidate.materialFlags = instance.material->flags;
+                candidate.origin = ReflectionOrigin::Mirror;
+                candidate.instanceIndex = packet.instance;
+                candidates.push_back(candidate);
             }
-            if (wanted)
-                break;
         }
     }
 
-    if (!wanted)
     {
-        for (const OceanDrawCommand& command : OceanDraws().commands())
+        const std::vector<OceanDrawCommand>& oceanCommands = OceanDraws().commands();
+        for (usize i = 0; i < oceanCommands.size(); ++i)
         {
+            const OceanDrawCommand& command = oceanCommands[i];
             if (command.quality == OceanQuality::SkyOnly)
                 continue;
-            planePoint = glm::vec3(0.0f, command.model[3].y, 0.0f);
-            wanted = true;
-            mReflectionSource = "ocean";
+            ++mReflectionStats.requested;
+            ReflectionCandidate candidate;
+            candidate.planePoint = glm::vec3(0.0f, command.model[3].y, 0.0f);
+            candidate.source = "ocean";
+            candidate.origin = ReflectionOrigin::Ocean;
+            candidate.instanceIndex = static_cast<u32>(i);
+            candidates.push_back(candidate);
+            // One Ocean queue, one plane: nothing today submits more than one
+            // OceanDrawCommand worth reflecting, and the queue carries no
+            // identity to tell two apart even if it did.
             break;
         }
     }
-    if (!wanted && frame.list)
+
+    if (frame.list)
     {
-        const std::vector<RenderPacket>& water = frame.list->packets(RenderCategory::Refraction);
-        if (!water.empty())
+        for (const RenderPacket& packet : frame.list->packets(RenderCategory::Refraction))
         {
-            planePoint = glm::vec3(0.0f, frame.list->models()[water[0].instance][3].y, 0.0f);
-            wanted = true;
-            mReflectionSource = "water";
+            ++mReflectionStats.requested;
+            ReflectionCandidate candidate;
+            candidate.planePoint = glm::vec3(0.0f, frame.list->models()[packet.instance][3].y, 0.0f);
+            candidate.source = "water";
+            candidate.origin = ReflectionOrigin::Water;
+            candidate.instanceIndex = packet.instance;
+            candidates.push_back(candidate);
         }
     }
+
+    mReflectionSource = candidates.empty() ? "none" : candidates.front().source;
     if (mReflectionSource != mLoggedReflectionSource)
     {
         mLoggedReflectionSource = mReflectionSource;
-        Log::info("Renderer: planar reflection source is '%s' (material '%s', flags 0x%X)",
-                  mReflectionSource, mReflectionMaterialName.c_str(), mReflectionMaterialFlags);
+        mReflectionMaterialName = candidates.empty() ? std::string() : candidates.front().materialName;
+        mReflectionMaterialFlags = candidates.empty() ? 0u : candidates.front().materialFlags;
+        Log::info("Renderer: planar reflection source is '%s' (material '%s', flags 0x%X), %u plane(s)",
+                  mReflectionSource, mReflectionMaterialName.c_str(), mReflectionMaterialFlags,
+                  static_cast<u32>(candidates.size()));
     }
 
-    if (!wanted)
+    if (candidates.empty())
         return false;
 
     RenderTechnique* forward = find("Forward");
     RenderTechnique* sky = find("Sky");
     if (!forward && !sky)
         return false;
+
+    RADION_PROFILE_SCOPE("Reflection");
+    RADION_GPU_PROFILE_SCOPE("Reflection");
+    const auto statsStart = std::chrono::steady_clock::now();
+
+    mReflectionViewProjections.clear();
+    mReflectionViewProjections.reserve(candidates.size());
+    if (mReflectionTargets.size() < candidates.size())
+        mReflectionTargets.resize(candidates.size());
+
+    bool renderedAny = false;
+    for (usize index = 0; index < candidates.size(); ++index)
+    {
+        const ReflectionCandidate& candidate = candidates[index];
+        // Tagged before the pass runs, not after: the instance/command is
+        // what ForwardPass/WaterPass/OceanRender read their own index from
+        // (see RenderInstance::reflectionIndex, OceanDrawCommand::
+        // reflectionIndex), and it owns this index whether or not the pass
+        // itself goes on to succeed - a failed pass still means "this
+        // surface's plane is index N", just one with nothing valid in it,
+        // which the fallback textures below already handle.
+        writeBackReflectionIndex(frame, candidate, static_cast<u32>(index));
+        if (renderReflectionPlane(casters, frame, candidate.planePoint, candidate.planeNormal,
+                                  candidate.resolutionScale, candidate.fovZoom,
+                                  candidate.farPlaneOverride, candidate.haveMirrorRect,
+                                  candidate.mirrorCornerBL, candidate.mirrorCornerBR,
+                                  candidate.mirrorCornerTL, static_cast<u32>(index)))
+        {
+            ++mReflectionStats.rendered;
+            renderedAny = true;
+        }
+        else
+        {
+            // A failed pass still owes the array an entry, or a later index
+            // would read another plane's matrix.
+            mReflectionViewProjections.push_back(glm::mat4(1.0f));
+        }
+    }
+
+    frame.reflectionViewProjections = mReflectionViewProjections.data();
+    frame.reflectionPlaneCount = static_cast<u32>(mReflectionViewProjections.size());
+    frame.reflectionViewProj =
+        mReflectionViewProjections.empty() ? glm::mat4(1.0f) : mReflectionViewProjections[0];
+
+    mReflectionStats.milliseconds =
+        std::chrono::duration<f32, std::milli>(std::chrono::steady_clock::now() - statsStart).count();
+
+    return renderedAny;
+}
+
+bool Renderer::renderReflectionPlane(ShadowCasterSource& casters, FrameContext& frame,
+                                     const glm::vec3& planePoint, const glm::vec3& planeNormal,
+                                     f32 resolutionScale, f32 fovZoom, f32 farPlaneOverride,
+                                     bool haveMirrorRect, const glm::vec3& mirrorCornerBL,
+                                     const glm::vec3& mirrorCornerBR, const glm::vec3& mirrorCornerTL,
+                                     u32 index)
+{
+    RenderTechnique* forward = find("Forward");
+    RenderTechnique* sky = find("Sky");
 
     // Half resolution by default: the surface distorts the lookup by its own
     // normal and never shows the result sharp, so the other three quarters of
@@ -475,25 +613,24 @@ bool Renderer::executeReflection(ShadowCasterSource& casters, FrameContext& fram
     const u32 width = glm::max(1u, static_cast<u32>(static_cast<f32>(frame.width) * resolutionScale));
     const u32 height =
         glm::max(1u, static_cast<u32>(static_cast<f32>(frame.height) * resolutionScale));
-    if (mReflection.width != width || mReflection.height != height)
+    OffscreenTarget& target = mReflectionTargets[index];
+    if (target.width != width || target.height != height)
     {
-        mReflection.destroy();
+        target.destroy();
         // Reflection is rendered by the same HDR forward/sky shaders as the
         // main scene. RGBA8 clipped every component above 1 before the water
         // shader could tone or attenuate it, turning bright clouds into a
         // flat white texture. Mips on: a mirror reads this back with
         // textureLod, one level per unit of Roughness, for a frosted/rough
         // mirror instead of every one being polished glass.
-        if (!mReflection.create(width, height, Format::RGBA16F, Format::Depth24,
-                                "renderer.reflection", /*mips=*/true))
+        const std::string debugName = "renderer.reflection" + std::to_string(index);
+        if (!target.create(width, height, Format::RGBA16F, Format::Depth24, debugName.c_str(),
+                           /*mips=*/true))
         {
-            Log::error("Renderer: reflection target failed; water falls back to the sky");
+            Log::error("Renderer: reflection target %u failed; water falls back to the sky", index);
             return false;
         }
     }
-
-    RADION_PROFILE_SCOPE("Reflection");
-    RADION_GPU_PROFILE_SCOPE("Reflection");
 
     // Householder reflection through (planePoint, planeNormal):
     // reflect(x) = x - 2*dot(x - planePoint, planeNormal)*planeNormal. The
@@ -606,7 +743,7 @@ bool Renderer::executeReflection(ShadowCasterSource& casters, FrameContext& fram
     // must sit this one out rather than reflect itself.
     reflectFrame.clipPlane =
         glm::vec4(planeNormal, -glm::dot(planePoint, planeNormal));
-    reflectFrame.target = mReflection.target;
+    reflectFrame.target = target.target;
     reflectFrame.viewport = Viewport{0.0f, 0.0f, static_cast<f32>(width), static_cast<f32>(height)};
     reflectFrame.width = width;
     reflectFrame.height = height;
@@ -639,7 +776,7 @@ bool Renderer::executeReflection(ShadowCasterSource& casters, FrameContext& fram
     clear.bits = ClearColor | ClearDepth;
     clear.color[0] = clear.color[1] = clear.color[2] = clear.color[3] = 0.0f;
     clear.depth = 1.0f;
-    GPU::getSingleton().setTarget(mReflection.target, clear);
+    GPU::getSingleton().setTarget(target.target, clear);
 
     // Only Forward/Sky draw here, and both write gl_ClipDistance[0] - lit,
     // unlit, landscape and the sky shader all do. Off again immediately after:
@@ -652,14 +789,14 @@ bool Renderer::executeReflection(ShadowCasterSource& casters, FrameContext& fram
         sky->execute(reflectFrame);
     gpu.setClipDistanceEnabled(false);
 
-    // Fills the chain mReflection.create(mips=true) reserved - a mirror
-    // samples from it with textureLod for Roughness-driven blur (lit.frag's
+    // Fills the chain target.create(mips=true) reserved - a mirror samples
+    // from it with textureLod for Roughness-driven blur (lit.frag's
     // HAS_MIRROR block); water/ocean keep sampling level 0 the same as
     // before, untouched by this existing.
-    gpu.generateMips(mReflection.color);
+    gpu.generateMips(target.color);
 
-    Assets().publishRenderTarget(kReflectionTargetName, mReflection.color);
-    frame.reflectionViewProj = reflectFrame.viewProjection;
+    Assets().publishRenderTarget(reflectionTargetName(index).c_str(), target.color);
+    mReflectionViewProjections.push_back(reflectFrame.viewProjection);
     return true;
 }
 
@@ -907,7 +1044,9 @@ void Renderer::shutdown()
     mCaptureList = nullptr;
     delete mReflectionList;
     mReflectionList = nullptr;
-    mReflection.destroy();
+    for (OffscreenTarget& target : mReflectionTargets)
+        target.destroy();
+    mReflectionTargets.clear();
     mLensFlare.shutdown();
     mVolumetric.shutdown();
     mDecals.shutdown();

@@ -27,6 +27,7 @@ private:
     std::string mExtractName;
     bool mExtractRemoveFromSource = true;
     bool mExtractWeld = false;
+    int mExtractPivot = 0; // 0 keep original, 1 center, 2 center on ground
     std::string mExtractStatus;
 
        ImGuiFileDialog mSaveDialog;

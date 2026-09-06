@@ -67,6 +67,9 @@ public:
     bool showPhysicsShapes = false;
     bool showPhysicsContacts = false;
     bool showPhysicsJoints = false;
+    bool debugDrawInGame = false;
+    bool showVehicleWheels = false;
+    bool showVehicleContacts = false;
     bool showAIObstacles = false;
     bool showAIContainment = false;
     bool showAIAgents = false;

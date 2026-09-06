@@ -109,6 +109,13 @@ public:
     GameObject* findGameObject(const std::string& name) const;
 
     usize countByTag(const std::string& tag) const;
+    // Same walk as findGameObject(name), keyed on the tag instead - a
+    // script asking for "the grass" without depending on what the object
+    // was called in the hierarchy.
+    GameObject* findGameObjectByTag(const std::string& tag) const;
+    // The first object carrying a component of `type`, or null - for the
+    // things a scene has exactly one of (a Grass field, a NavMeshSurface).
+    GameObject* findGameObjectWithComponent(ComponentType type) const;
 
     bool add(GameObject* object, GameObject* parent = nullptr);
     bool remove(GameObject* object);
@@ -217,6 +224,31 @@ public:
         return mJoints.size();
     }
 
+    // Vehicle plus Motorcycle, for the debug panel's "nothing to show" warning
+    // - same reason jointCount() exists, one number rather than exposing both
+    // lists themselves.
+    usize vehicleCount() const
+    {
+        return mVehicles.size() + mMotorcycles.size();
+    }
+
+    // For the Mirror inspector's "more than one plane wants the frame's one
+    // reflection" warning - Renderer::executeReflection() only ever picks the
+    // first MaterialMirror packet it finds, then falls back to the first
+    // Ocean, then the first Water packet, never more than one of any kind.
+    usize mirrorCount() const
+    {
+        return mMirrors.size();
+    }
+    usize oceanCount() const
+    {
+        return mOceans.size();
+    }
+    usize waterCount() const
+    {
+        return mWaters.size();
+    }
+
     void addAgent(Agent& agent);
     void removeAgent(Agent& agent);
     // Every agent in the scene. While updateAgents() is running this can
@@ -318,6 +350,30 @@ public:
     {
         return mFixedStep;
     }
+    // Off, a dynamic body's GameObject always shows the last fixed step it
+    // ran - one or two steps depending on how the frame's deltaTime happened
+    // to land, which is what reads as juddering motion. On (the default),
+    // the leftover in mPhysicsAccumulator interpolates the visual pose
+    // between the last two steps, so it advances smoothly every frame
+    // whether or not that frame ran a step at all.
+    void setPhysicsInterpolation(bool enabled)
+    {
+        mPhysicsInterpolation = enabled;
+    }
+    bool physicsInterpolationEnabled() const
+    {
+        return mPhysicsInterpolation;
+    }
+    // What updatePhysics() last computed for RigidBody::interpolatedPosition/
+    // interpolatedRotation/interpolatedTransform - 1.0f with interpolation
+    // off. Anything that positions itself off a body's visual pose instead
+    // of pullBodyPose() (a Vehicle's wheels, a Ragdoll part) reads this
+    // rather than keeping its own copy, so it always agrees with wherever
+    // pullBodyPose() actually put that body's owner this frame.
+    f32 physicsAlpha() const
+    {
+        return mPhysicsAlpha;
+    }
     // Authors the scene's own solver settings - what a scene file, the
     // editor, or any other caller means by "how this scene solves". Kept
     // separate from whatever a raised iteration request below adds on top,
@@ -371,6 +427,13 @@ public:
     void debugDrawPhysicsShapes() const;
     void debugDrawPhysicsContacts() const;
     void debugDrawPhysicsJoints() const;
+    // Every Vehicle and Motorcycle's wheels, not only the selected one -
+    // suspension travel, its clamp limits, the wheel disc at its actual
+    // (not rest) length, steered. `showContacts` adds the contact point and
+    // normal, split out the same reason debugDrawPhysicsContacts() is its
+    // own flag: a contact readout is a second thing to read, not everyone
+    // wants both at once.
+    void debugDrawVehicles(bool showWheels, bool showContacts) const;
 
     bool raycast(const Ray& ray, f32 maxDistance, const Physics::QueryFilter& filter,
                 Physics::WorldRayHit& hit) const;
@@ -871,6 +934,21 @@ private:
     // registration order, and all internal bodies must see that transform
     // before this frame's broadphase is built.
     std::vector<Component*> mRagdolls;
+    // Stepped from inside the fixed physics substep (see mPhysicsStepCallback's
+    // own call site) rather than through that single user-facing slot - two
+    // vehicles would otherwise clobber each other there, and a demo still
+    // needs that slot free for its own per-step logic.
+    std::vector<Component*> mVehicles;
+    // Same reasoning as mVehicles: MotorcycleController::preUpdate/postUpdate
+    // must wrap the vehicle's own update() within one fixed step, which only
+    // this dedicated list guarantees.
+    std::vector<Component*> mMotorcycles;
+    // Untyped, like mVehicles - nothing here is ever iterated for its own
+    // sake, only counted (mirrorCount()/waterCount()) so the Inspector can
+    // warn when more than one surface competes for Renderer::
+    // executeReflection()'s single plane per frame.
+    std::vector<Component*> mMirrors;
+    std::vector<Component*> mWaters;
     CollisionWorld mCollisionWorld;
 
     // ----------------------------------------------------------- physics
@@ -961,6 +1039,12 @@ private:
     f32 mFixedStep = 1.0f / 120.0f;
     f32 mPhysicsAccumulator = 0.0f;
     u32 mMaxPhysicsStepsPerUpdate = 8;
+    bool mPhysicsInterpolation = true;
+    // mPhysicsAccumulator / mFixedStep right after updatePhysics()'s while
+    // loop stops - how far into the step that has not run yet the current
+    // frame falls. 1.0f with interpolation off, so pullBodyPose() always
+    // takes its alpha == 1.0f path and reads exactly like before this existed.
+    f32 mPhysicsAlpha = 1.0f;
     u32 mPhysicsStepIndex = 0;
     u32 mContactPersistence = 2;
     f32 mContactMargin = 0.04f;

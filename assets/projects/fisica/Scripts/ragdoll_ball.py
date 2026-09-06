@@ -1,4 +1,4 @@
-class RagdollBallDemo:
+class RagdollBallDemo(ScriptComponent):
     # All public values appear in the Zen Behaviour inspector and can be
     # tuned without editing this file.
     ball_name = "Sphere"
@@ -10,8 +10,8 @@ class RagdollBallDemo:
     blend_time = 0.15
 
     def on_start(self):
-        self.animator = self.node.get_component(Animator)
-        self.ragdoll = self.node.get_component(Ragdoll)
+        self.animator = self.node.get_component<Animator>()
+        self.ragdoll = self.node.get_component<Ragdoll>()
         self.ball = self.scene.find(self.ball_name)
         self._triggered = False
 

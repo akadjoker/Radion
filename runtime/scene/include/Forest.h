@@ -94,6 +94,10 @@ public:
     bool plant(const glm::vec3& position, u32 species, f32 scale = 1.0f, f32 yawDegrees = 0.0f);
     void clear();
 
+    // Removes every instance whose position falls within radius of centre, in
+    // the same space paint()/plant() take. Returns how many were removed.
+    u32 erase(const glm::vec3& centre, f32 radius);
+
     u32 count() const;
     u32 instanceCount() const;
     glm::vec3 instancePosition(u32 index) const;

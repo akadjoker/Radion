@@ -68,6 +68,23 @@ bool isScriptAsset(const std::string& extension)
     return extension == "py";
 }
 
+std::string materialFileName(const char* name)
+{
+    const std::string value = name ? name : "";
+    return extensionOf(value) == "material" ? value : value + ".material";
+}
+
+Material defaultMaterial(const std::string& name)
+{
+    Material material;
+    material.name = name;
+    material.flags |= MaterialLit;
+    material.params.baseColor = glm::vec4(0.7f, 0.7f, 0.7f, 1.0f);
+    material.params.surface.x = 0.7f;
+    material.params.surface.y = 0.0f;
+    return material;
+}
+
 // A create dialog takes a single entry name, never a path: allowing a slash
 // here would make a harmless-looking "new script" action write outside the
 // directory the user right-clicked.
@@ -850,6 +867,17 @@ void AssetsPanel::drawImportPopup()
                           "renders - an export can land many orders of magnitude off the scene's "
                           "own scale (a whole building at 1 unit = 1cm is a common one), and "
                           "catching that here beats redoing the import after the fact.");
+
+    ImGui::Checkbox("Bake into vertices", &mImportBakeTransform);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Applies Rotate and Scale to the vertices of the saved .rmesh, so the "
+                          "asset itself is the right way up and the object lands with an identity "
+                          "transform. Off puts them on the object instead, leaving the .rmesh as "
+                          "the exporter wrote it - every later use of the asset needs the same "
+                          "correction again. Normals and tangents follow, and a mirroring scale "
+                          "flips the winding. Meant for a static mesh: a skeleton's bind pose and "
+                          "a morph target's keyframes are in that same space and stay where they "
+                          "are.");
     ImGui::Separator();
 
     ImGui::Checkbox("Optimize", &mImportOptimize);
@@ -875,7 +903,8 @@ void AssetsPanel::drawImportPopup()
                               "any custom export - MorphRenderer's inspector adds clips by hand "
                               "just as well.");
     }
-    if (!isNativeMeshAsset(extensionOf(mImportPath)) || mImportOptimize || mImportSplit)
+    if (!isNativeMeshAsset(extensionOf(mImportPath)) || mImportOptimize || mImportSplit ||
+        mImportBakeTransform)
     {
         const std::string outputBase = importOutputBase();
         if (isMorphMeshAsset(extensionOf(mImportPath)))
@@ -940,6 +969,16 @@ void AssetsPanel::drawImportPopup()
         }
         else
         {
+            // Before Optimize/Split so both see the geometry as it will be
+            // saved: the split pass measures triangle spans, and every bound
+            // it writes would otherwise describe the untransformed mesh.
+            const glm::mat4 bakedTransform =
+                glm::mat4(glm::quat(glm::radians(mImportRotationEuler))) *
+                glm::scale(glm::mat4(1.0f), glm::vec3(mImportScale));
+            const bool baked = mImportBakeTransform && bakedTransform != glm::mat4(1.0f);
+            if (baked)
+                Assets().transform(meshData, bakedTransform);
+
             // Optimize before Split: joining first gives the split pass whole
             // material groups to slice into spatially coherent chunks - the
             // other order would split by triangle budget and then undo it.
@@ -970,12 +1009,16 @@ void AssetsPanel::drawImportPopup()
             // import options.
             const bool foreignSource = !isNativeMeshAsset(extensionOf(mImportPath));
             std::string recipePath = mImportPath;
+            // Baking counts as a reason to write: a native source that is only
+            // being rotated has no other, and without this the transformed
+            // vertices would live in the uploaded mesh while the recipe still
+            // named the untouched file - reopening the scene would undo it.
             // What the MorphRenderer attached below plays - Quake2's
             // convention (opted into) or an animation.cfg found beside the
             // source, decided once here rather than re-derived a second time
             // down at object creation.
             std::vector<MorphClip> importedMorphClips;
-            if (foreignSource || mImportOptimize || mImportSplit)
+            if (foreignSource || mImportOptimize || mImportSplit || baked)
             {
                 const std::string outputBase = importOutputBase();
                 const std::string meshOutput = outputBase + ".rmesh";
@@ -1118,8 +1161,13 @@ void AssetsPanel::drawImportPopup()
                 if (object)
                 {
                     object->setPosition(app().cursor3D() + mImportTranslation);
-                    object->setRotation(glm::quat(glm::radians(mImportRotationEuler)));
-                    object->setScale(glm::vec3(mImportScale));
+                    // Baked, these are already in the vertices - applying them
+                    // here as well would rotate and scale the model twice.
+                    if (!baked)
+                    {
+                        object->setRotation(glm::quat(glm::radians(mImportRotationEuler)));
+                        object->setScale(glm::vec3(mImportScale));
+                    }
                     MeshRenderer* renderer = object->addComponent<MeshRenderer>();
                     renderer->setMesh(mesh);
 
@@ -1243,6 +1291,13 @@ void AssetsPanel::openCreateScriptPopup(const std::filesystem::path& directory)
     mOpenCreateScriptPopup = true;
 }
 
+void AssetsPanel::openCreateMaterialPopup(const std::filesystem::path& directory)
+{
+    mCreateTargetDirectory = directory.lexically_normal();
+    std::snprintf(mNewMaterialName, sizeof(mNewMaterialName), "%s", "NewMaterial");
+    mOpenCreateMaterialPopup = true;
+}
+
 void AssetsPanel::drawCreateFolderPopup()
 {
     if (!ImGui::BeginPopup("Create Folder"))
@@ -1322,6 +1377,50 @@ void AssetsPanel::drawCreateScriptPopup()
         {
             Log::error("AssetsPanel: could not create script '%s'", target.string().c_str());
             app().toasts().error("Could not create script " + target.filename().string());
+        }
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel", ImVec2(120.0f, 0.0f)))
+        ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
+void AssetsPanel::drawCreateMaterialPopup()
+{
+    if (!ImGui::BeginPopup("Create Material"))
+        return;
+
+    ImGui::TextDisabled("In %s", mCreateTargetDirectory.string().c_str());
+    ImGui::SetNextItemWidth(260.0f);
+    ImGui::InputText("Name", mNewMaterialName, sizeof(mNewMaterialName));
+    ImGui::TextDisabled("Creates a .material file holding one lit grey material of that name.");
+
+    const bool validName = isValidEntryName(mNewMaterialName);
+    const std::filesystem::path target =
+        mCreateTargetDirectory / materialFileName(mNewMaterialName);
+    std::error_code error;
+    const bool alreadyExists = validName && std::filesystem::exists(target, error);
+    if (alreadyExists)
+        ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.3f, 1.0f), "%s already exists.",
+                           target.filename().string().c_str());
+    else if (!validName)
+        ImGui::TextDisabled("Use one name, without / or \\.");
+
+    ImGui::BeginDisabled(!validName || alreadyExists || error);
+    if (ImGui::Button("Create", ImVec2(120.0f, 0.0f)))
+    {
+        std::vector<Material> materials(1, defaultMaterial(target.stem().string()));
+        if (MaterialManager::getSingleton().save(target.string(), materials))
+        {
+            mEntriesDirty = true;
+            app().toasts().success("Created material " + target.filename().string());
+            ImGui::CloseCurrentPopup();
+        }
+        else
+        {
+            Log::error("AssetsPanel: could not create material '%s'", target.string().c_str());
+            app().toasts().error("Could not create material " + target.filename().string());
         }
     }
     ImGui::EndDisabled();
@@ -1562,6 +1661,8 @@ void AssetsPanel::onImGui()
             openCreateFolderPopup(directory);
         if (ImGui::MenuItem(ICON_MDI_FILE_PLUS " Create Script"))
             openCreateScriptPopup(directory);
+        if (ImGui::MenuItem(ICON_MDI_PALETTE " Create Material"))
+            openCreateMaterialPopup(directory);
     };
 
     // Empty-space context uses the open directory; an existing folder gets
@@ -1996,8 +2097,14 @@ void AssetsPanel::onImGui()
             mOpenCreateScriptPopup = false;
             ImGui::OpenPopup("Create Script");
         }
+        if (mOpenCreateMaterialPopup)
+        {
+            mOpenCreateMaterialPopup = false;
+            ImGui::OpenPopup("Create Material");
+        }
         drawCreateFolderPopup();
         drawCreateScriptPopup();
+        drawCreateMaterialPopup();
         return;
     }
 
@@ -2125,8 +2232,14 @@ void AssetsPanel::onImGui()
         mOpenCreateScriptPopup = false;
         ImGui::OpenPopup("Create Script");
     }
+    if (mOpenCreateMaterialPopup)
+    {
+        mOpenCreateMaterialPopup = false;
+        ImGui::OpenPopup("Create Material");
+    }
     drawCreateFolderPopup();
     drawCreateScriptPopup();
+    drawCreateMaterialPopup();
 }
 
 } // namespace Radion

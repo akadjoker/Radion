@@ -1,4 +1,4 @@
-class Spawner:
+class Spawner(ScriptComponent):
     spawn_interval = 1.0
     lifetime = 4.0
     spacing = 1.0

@@ -1,6 +1,6 @@
 material "Met"
 {
-    flags [CastShadow, ReceiveShadow, Lit]
+    flags [CastShadow, ReceiveShadow, TwoSided, Lit]
 
     properties
     {
@@ -10,17 +10,18 @@ material "Met"
 
 material "tile"
 {
-    flags [CastShadow, ReceiveShadow, Lit]
+    flags [CastShadow, ReceiveShadow, TwoSided, Lit]
 
     properties
     {
         baseColor (0.301961, 0.301961, 0.301961, 1)
+        custom1 (0, 0.05, 0, 0)
     }
 }
 
 material "GDLM3_Reifen"
 {
-    flags [CastShadow, ReceiveShadow, Lit]
+    flags [CastShadow, ReceiveShadow, TwoSided, Lit]
 
     properties
     {
@@ -30,17 +31,19 @@ material "GDLM3_Reifen"
 
 material "aus"
 {
-    flags [CastShadow, ReceiveShadow, Lit]
+    flags [CastShadow, ReceiveShadow, Reflection, Lit, MetallicRoughnessMap]
 
     properties
     {
         baseColor (0.866667, 0.878431, 0.886275, 1)
+        surface (0.42, 0.76, 0.5, 1)
+        custom1 (0, 0.05, 0, 0)
     }
 }
 
 material "int"
 {
-    flags [CastShadow, ReceiveShadow, Lit]
+    flags [CastShadow, ReceiveShadow, TwoSided, Lit]
 
     properties
     {
@@ -50,7 +53,7 @@ material "int"
 
 material "GDLM7_rueckleuch"
 {
-    flags [CastShadow, ReceiveShadow, Lit]
+    flags [CastShadow, ReceiveShadow, TwoSided, Lit]
 
     properties
     {
@@ -60,32 +63,43 @@ material "GDLM7_rueckleuch"
 
 material "GDLM8_glas"
 {
-    flags [CastShadow, ReceiveShadow, Lit]
+    flags [TwoSided, Reflection, Lit, MetallicRoughnessMap]
+    blendMode Additive
+
+    properties
+    {
+        emissive (0.235294, 0.235294, 0.235294, 0)
+        surface (1, 0.05, 0.5, 1)
+        custom0 (0.123, 0, 0, 1)
+        custom1 (0, 0.05, 0, 0)
+    }
 }
 
 material "GDLM9_gelb"
 {
-    flags [CastShadow, ReceiveShadow, Lit]
+    flags [CastShadow, ReceiveShadow, TwoSided, Lit]
 
     properties
     {
         baseColor (1, 0.8, 0, 1)
+        custom1 (0, 0.05, 0, 0)
     }
 }
 
 material "GDLM10_Schwarz"
 {
-    flags [CastShadow, ReceiveShadow, Lit]
+    flags [CastShadow, ReceiveShadow, TwoSided, Lit]
 
     properties
     {
         baseColor (0, 0, 0, 1)
+        custom1 (0, 0.05, 0, 0)
     }
 }
 
 material "GDLM11_rot"
 {
-    flags [CastShadow, ReceiveShadow, Lit]
+    flags [CastShadow, ReceiveShadow, TwoSided, Lit]
 
     properties
     {
@@ -95,32 +109,42 @@ material "GDLM11_rot"
 
 material "Light"
 {
-    flags [CastShadow, ReceiveShadow, Lit]
+    flags [CastShadow, ReceiveShadow, TwoSided, Lit]
 
     properties
     {
         baseColor (0.996078, 0.847059, 0.4, 1)
+        emissive (0.946078, 0.913615, 0.913615, 0)
+        custom1 (0, 0.05, 0, 0)
     }
 }
 
 material "light2"
 {
-    flags [CastShadow, ReceiveShadow, Lit]
+    flags [CastShadow, ReceiveShadow, TwoSided, Lit]
 
     properties
     {
         baseColor (0.6, 0.6, 0.6, 1)
+        emissive (0.980392, 0.980392, 0.980392, 0)
+        surface (0.15, 0, 0.5, 1)
+        custom1 (0, 0.05, 0, 0)
     }
 }
 
 material "mir"
 {
-    flags [CastShadow, ReceiveShadow, Lit]
+    flags [CastShadow, ReceiveShadow, TwoSided, Lit]
+
+    properties
+    {
+        custom1 (0, 0.05, 0, 0)
+    }
 }
 
 material "11 - Standard"
 {
-    flags [CastShadow, ReceiveShadow, Lit]
+    flags [CastShadow, ReceiveShadow, TwoSided, Lit]
 
     properties
     {
@@ -130,7 +154,7 @@ material "11 - Standard"
 
 material "sign"
 {
-    flags [CastShadow, ReceiveShadow, Lit]
+    flags [CastShadow, ReceiveShadow, TwoSided, Lit]
 
     properties
     {
@@ -138,35 +162,7 @@ material "sign"
     }
 }
 
-material "aus"
+material "0"
 {
-    flags [CastShadow, ReceiveShadow, Lit]
-
-    properties
-    {
-        baseColor (0.866667, 0.878431, 0.886275, 1)
-    }
-}
-
-material "aus"
-{
-    flags [CastShadow, Reflection, Lit, Parallax]
-
-    properties
-    {
-        baseColor (0.866667, 0.878431, 0.886275, 1)
-        custom1 (0, 0.05, 0, 0)
-    }
-}
-
-material "aus"
-{
-    flags [CastShadow, ReceiveShadow, Reflection, Lit]
-
-    properties
-    {
-        baseColor (0.866667, 0.878431, 0.886275, 1)
-        custom1 (0, 0.05, 0, 0)
-    }
 }
 

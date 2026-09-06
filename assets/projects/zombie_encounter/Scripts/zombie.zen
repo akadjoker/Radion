@@ -8,7 +8,7 @@ STATE_CHASING = 3
 STATE_ATTACKING = 4
 STATE_DEAD = 5
 
-class Zombie:
+class Zombie(ScriptComponent):
     sight_range = 10.0
     attack_range = 1.4
     attack_cooldown = 1.2

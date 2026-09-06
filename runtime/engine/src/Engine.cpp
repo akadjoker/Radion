@@ -49,21 +49,47 @@ struct Engine::GifRecorder
 {
     MsfGifState state{};
     FILE* file = nullptr;
-    std::vector<unsigned char> pixels;
-    int width = 0;
-    int height = 0;
+    // Readback lands here at the source's own size (float RGBA, whatever
+    // readColorPixels/glReadPixels hands back), then downscaleToEncodeBuffer()
+    // box-filters it down into `encodePixels` at the encoded size - never the
+    // other way around, so a 4K viewport still encodes at `encodeWidth`.
+    std::vector<f32> sourcePixels;
+    std::vector<unsigned char> encodePixels;
+    TextureHandle sourceTexture;
+    int sourceWidth = 0;
+    int sourceHeight = 0;
+    int encodeWidth = 0;
+    int encodeHeight = 0;
+    int maxWidth = 640;
+    int centisecondsPerFrame = 7;
+    u64 lastSampleTicks = 0;
+    u64 sampleInterval = 0;
     int frameCount = 0;
-    int sampleCounter = 0;
     bool recording = false;
+    bool captureWindow = false;
     std::string filename;
 
-    bool start(Platform::Window& window)
+    bool start(Platform::Window& window, TextureHandle source, u32 width, u32 height,
+               u32 requestedMaxWidth, u32 targetFps)
     {
         if (recording)
             return false;
-        window.getDrawableSize(width, height);
-        if (width <= 0 || height <= 0)
+        captureWindow = !source.valid();
+        sourceTexture = source;
+        if (captureWindow)
+            window.getDrawableSize(sourceWidth, sourceHeight);
+        else
+        {
+            sourceWidth = static_cast<int>(width);
+            sourceHeight = static_cast<int>(height);
+        }
+        if (sourceWidth <= 0 || sourceHeight <= 0)
             return false;
+
+        maxWidth = glm::max(1, static_cast<int>(requestedMaxWidth));
+        encodeWidth = glm::min(sourceWidth, maxWidth);
+        encodeHeight = glm::max(
+            1, static_cast<int>(static_cast<s64>(sourceHeight) * encodeWidth / sourceWidth));
 
         std::filesystem::create_directories("recordings");
         for (int index = 1;; ++index)
@@ -74,7 +100,7 @@ struct Engine::GifRecorder
         }
 
         file = std::fopen(filename.c_str(), "wb");
-        if (!file || !msf_gif_begin_to_file(&state, width, height,
+        if (!file || !msf_gif_begin_to_file(&state, encodeWidth, encodeHeight,
                                              reinterpret_cast<MsfGifFileWriteFunc>(std::fwrite),
                                              file))
         {
@@ -84,30 +110,99 @@ struct Engine::GifRecorder
             return false;
         }
 
-        pixels.resize(static_cast<size_t>(width) * height * 4);
+        sourcePixels.resize(static_cast<size_t>(sourceWidth) * sourceHeight * 4);
+        encodePixels.resize(static_cast<size_t>(encodeWidth) * encodeHeight * 4);
+        const u32 clampedFps = glm::clamp(targetFps, 1u, 60u);
+        centisecondsPerFrame = glm::max(1, 100 / static_cast<int>(clampedFps));
+        sampleInterval = SDL_GetPerformanceFrequency() / clampedFps;
+        lastSampleTicks = 0;
         frameCount = 0;
-        sampleCounter = 0;
         recording = true;
-        Log::info("GIF recording started: %s", filename.c_str());
+        Log::info("GIF recording started: %s (%dx%d, %d fps)", filename.c_str(), encodeWidth,
+                  encodeHeight, static_cast<int>(clampedFps));
         return true;
+    }
+
+    void setSource(TextureHandle source, u32 width, u32 height)
+    {
+        if (!recording || captureWindow)
+            return;
+        sourceTexture = source;
+        sourceWidth = static_cast<int>(width);
+        sourceHeight = static_cast<int>(height);
+    }
+
+    // Averages every source texel that lands inside one encoded texel's
+    // footprint, rather than nearest/bilinear point sampling - a GIF's own
+    // 256-colour quantization already throws detail away, but a straight
+    // point sample of a downscale aliases hard on the thin edges a UI/viewport
+    // capture is full of (window borders, gizmo lines).
+    void downscaleToEncodeBuffer()
+    {
+        const f32 scaleX = static_cast<f32>(sourceWidth) / static_cast<f32>(encodeWidth);
+        const f32 scaleY = static_cast<f32>(sourceHeight) / static_cast<f32>(encodeHeight);
+        for (int ey = 0; ey < encodeHeight; ++ey)
+        {
+            const int startY = static_cast<int>(static_cast<f32>(ey) * scaleY);
+            const int endY =
+                glm::max(startY + 1, static_cast<int>(static_cast<f32>(ey + 1) * scaleY));
+            for (int ex = 0; ex < encodeWidth; ++ex)
+            {
+                const int startX = static_cast<int>(static_cast<f32>(ex) * scaleX);
+                const int endX =
+                    glm::max(startX + 1, static_cast<int>(static_cast<f32>(ex + 1) * scaleX));
+                glm::vec4 sum(0.0f);
+                int samples = 0;
+                for (int sy = startY; sy < glm::min(endY, sourceHeight); ++sy)
+                {
+                    // sourceHeight - 1 - sy, not sy: GL's row 0 is the bottom
+                    // of the image, and a GIF's is the top - see frame().
+                    const int flippedY = sourceHeight - 1 - sy;
+                    const f32* row = sourcePixels.data() +
+                                     static_cast<size_t>(flippedY) * sourceWidth * 4;
+                    for (int sx = startX; sx < glm::min(endX, sourceWidth); ++sx)
+                    {
+                        const f32* texel = row + static_cast<size_t>(sx) * 4;
+                        sum += glm::vec4(texel[0], texel[1], texel[2], texel[3]);
+                        ++samples;
+                    }
+                }
+                if (samples > 0)
+                    sum /= static_cast<f32>(samples);
+                unsigned char* out =
+                    encodePixels.data() + (static_cast<size_t>(ey) * encodeWidth + ex) * 4;
+                out[0] = static_cast<unsigned char>(glm::clamp(sum.r, 0.0f, 1.0f) * 255.0f + 0.5f);
+                out[1] = static_cast<unsigned char>(glm::clamp(sum.g, 0.0f, 1.0f) * 255.0f + 0.5f);
+                out[2] = static_cast<unsigned char>(glm::clamp(sum.b, 0.0f, 1.0f) * 255.0f + 0.5f);
+                out[3] = static_cast<unsigned char>(glm::clamp(sum.a, 0.0f, 1.0f) * 255.0f + 0.5f);
+            }
+        }
     }
 
     void frame()
     {
-        if (!recording || ++sampleCounter % 4 != 0)
+        if (!recording)
+            return;
+        const u64 now = SDL_GetPerformanceCounter();
+        if (lastSampleTicks != 0 && now - lastSampleTicks < sampleInterval)
+            return;
+        lastSampleTicks = now;
+
+        if (captureWindow)
+            glReadPixels(0, 0, sourceWidth, sourceHeight, GL_RGBA, GL_FLOAT, sourcePixels.data());
+        else if (!GPU::getSingleton().readColorPixels(
+                     sourceTexture, 0, 0, static_cast<u32>(sourceWidth),
+                     static_cast<u32>(sourceHeight), sourcePixels.data(),
+                     static_cast<u32>(sourcePixels.size())))
             return;
 
-        glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
-        const size_t rowBytes = static_cast<size_t>(width) * 4;
-        for (int y = 0; y < height / 2; ++y)
-        {
-            unsigned char* top = pixels.data() + static_cast<size_t>(y) * rowBytes;
-            unsigned char* bottom =
-                pixels.data() + static_cast<size_t>(height - 1 - y) * rowBytes;
-            for (size_t x = 0; x < rowBytes; ++x)
-                std::swap(top[x], bottom[x]);
-        }
-        if (msf_gif_frame_to_file(&state, pixels.data(), 7, 8, width * 4))
+        // Both paths hand back GL's bottom-up row order (row 0 is the bottom
+        // of the image); downscaleToEncodeBuffer() reads sourcePixels row by
+        // row anyway, so flipping there - one subtraction per row - replaces
+        // a whole extra pass over the buffer that used to flip it first.
+        downscaleToEncodeBuffer();
+        if (msf_gif_frame_to_file(&state, encodePixels.data(), centisecondsPerFrame, 8,
+                                  encodeWidth * 4))
             ++frameCount;
     }
 
@@ -333,9 +428,25 @@ bool Engine::update()
     DebugDraw().clear();
     ScreenDraws().clear();
     // The UI lays out in the same pixels ScreenDrawPass resolves into, so it
-    // takes the drawable size and not the window's own. Set here, at the top
-    // of the frame, because Scene::update() consumes it before anything has
-    // reached the renderer.
+    // takes the drawable size and not the window's own, unless a host has
+    // embedded the game in a sub-rectangle of the window (setGameViewRect())
+    // - then both UiSystem and Input calibrate to that rectangle instead. Set
+    // here, at the top of the frame, because Scene::update() consumes both
+    // before anything has reached the renderer.
+    if (mGameViewActive)
+    {
+        Input::setMouseOffset(mGameViewRect.x, mGameViewRect.y);
+        const f32 scaleX = mGameViewRect.width > 0
+                               ? static_cast<f32>(mGameViewLogicalWidth) / mGameViewRect.width
+                               : 1.0f;
+        const f32 scaleY = mGameViewRect.height > 0
+                               ? static_cast<f32>(mGameViewLogicalHeight) / mGameViewRect.height
+                               : 1.0f;
+        Input::setMouseScale(scaleX, scaleY);
+        UiSystems().setScreenSize(static_cast<f32>(mGameViewLogicalWidth),
+                                  static_cast<f32>(mGameViewLogicalHeight));
+    }
+    else
     {
         int uiWidth = 0;
         int uiHeight = 0;
@@ -486,6 +597,11 @@ const char* Engine::reflectionSource() const
     return mRenderer ? mRenderer->reflectionSource() : "none";
 }
 
+const ReflectionStats* Engine::reflectionStats() const
+{
+    return mRenderer ? mRenderer->reflectionStats() : nullptr;
+}
+
 void Engine::setEnabledPasses(u32 mask)
 {
     mEnabledPasses = mask;
@@ -546,13 +662,20 @@ void Engine::setRenderResolution(const RenderResolution& resolution)
     mRenderResolution.scale = glm::clamp(resolution.scale, 0.25f, 2.0f);
 }
 
-bool Engine::startGifRecording()
+bool Engine::startGifRecording(TextureHandle source, u32 width, u32 height, u32 maxWidth,
+                               u32 targetFps)
 {
     if (!mInitialized)
         return false;
     if (!mGifRecorder)
         mGifRecorder = std::make_unique<GifRecorder>();
-    return mGifRecorder->start(mWindow);
+    return mGifRecorder->start(mWindow, source, width, height, maxWidth, targetFps);
+}
+
+void Engine::setGifRecordingSource(TextureHandle source, u32 width, u32 height)
+{
+    if (mGifRecorder)
+        mGifRecorder->setSource(source, width, height);
 }
 
 void Engine::stopGifRecording()
@@ -617,6 +740,21 @@ void Engine::resolveRenderSize(const Rect& rect, u32& width, u32& height) const
         alignUp(static_cast<u32>(glm::max(1.0f, glm::round(static_cast<f32>(rect.width) * scale))));
     height = alignUp(
         static_cast<u32>(glm::max(1.0f, glm::round(static_cast<f32>(rect.height) * scale))));
+}
+
+void Engine::setGameViewRect(const Rect& screenRect, u32 logicalWidth, u32 logicalHeight)
+{
+    mGameViewActive = true;
+    mGameViewRect = screenRect;
+    mGameViewLogicalWidth = logicalWidth;
+    mGameViewLogicalHeight = logicalHeight;
+}
+
+void Engine::resetGameViewRect()
+{
+    mGameViewActive = false;
+    Input::setMouseOffset(0, 0);
+    Input::setMouseScale(1.0f, 1.0f);
 }
 
 u32 Engine::renderRecordingCameras(Scene& scene)

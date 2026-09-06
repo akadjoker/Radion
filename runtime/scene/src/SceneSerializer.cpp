@@ -30,6 +30,7 @@
 #include "MaterialSlotNames.h"
 #include "MeshCollider.h"
 #include "MeshRenderer.h"
+#include "Mirror.h"
 #include "MorphRenderer.h"
 #include "NavMeshSurface.h"
 #include "ObstacleComponent.h"
@@ -57,7 +58,12 @@
 #include "ManualMesh.h"
 #include "TiledTerrain.h"
 #include "UiControls.h"
+#include "VehicleComponent.h"
+#include "MotorcycleComponent.h"
+#include "SkidMarksComponent.h"
+#include "dynamics/MotorcycleController.h"
 #include "VolumetricPass.h"
+#include "Water.h"
 #include "VoxelWorldComponent.h"
 #include "Waypoints.h"
 #include "ZenBehaviour.h"
@@ -161,6 +167,34 @@ nlohmann::json writeVec4(const glm::vec4& v)
 nlohmann::json writeVec3(const glm::vec3& v)
 {
     return nlohmann::json{v.x, v.y, v.z};
+}
+
+// Column-major, nine numbers. An inertia tensor from a shape is diagonal, but
+// one set by hand need not be, so the whole matrix goes out.
+nlohmann::json writeMat3(const glm::mat3& m)
+{
+    return nlohmann::json{m[0][0], m[0][1], m[0][2], m[1][0], m[1][1],
+                          m[1][2], m[2][0], m[2][1], m[2][2]};
+}
+
+bool readMat3(const nlohmann::json& json, const char* key, glm::mat3& out)
+{
+    const auto field = json.find(key);
+    if (field == json.end() || !field->is_array() || field->size() != 9)
+        return false;
+    glm::mat3 value(1.0f);
+    for (u32 i = 0; i < 9; ++i)
+    {
+        const nlohmann::json& entry = (*field)[i];
+        if (!entry.is_number())
+            return false;
+        const f32 number = entry.get<f32>();
+        if (!std::isfinite(number))
+            return false;
+        value[i / 3][i % 3] = number;
+    }
+    out = value;
+    return true;
 }
 
 bool readFloatField(const nlohmann::json& json, const char* key, f32& out, const std::string& path,
@@ -533,6 +567,133 @@ void readOcean(GameObject& object, const nlohmann::json& json, const std::string
         }
     const auto active = json.find("active");
     if (active != json.end() && active->is_boolean()) ocean->setActive(active->get<bool>());
+}
+
+const char* waterShapeName(Water::Shape shape)
+{
+    switch (shape)
+    {
+    case Water::Shape::Plane: return "Plane";
+    case Water::Shape::Disc: return "Disc";
+    case Water::Shape::Ellipse: return "Ellipse";
+    case Water::Shape::Custom: return "Custom";
+    }
+    return "Plane";
+}
+
+bool waterShapeFromName(const std::string& name, Water::Shape& out)
+{
+    if (name == "Plane") out = Water::Shape::Plane;
+    else if (name == "Disc") out = Water::Shape::Disc;
+    else if (name == "Ellipse") out = Water::Shape::Ellipse;
+    else if (name == "Custom") out = Water::Shape::Custom;
+    else return false;
+    return true;
+}
+
+nlohmann::json writeWater(Water& water)
+{
+    nlohmann::json json{{"type", "Water"}, {"version", 1}, {"active", water.active()}};
+    json["shape"] = waterShapeName(water.shape());
+    json["width"] = water.width();
+    json["depth"] = water.depth();
+    json["radiusX"] = water.radiusX();
+    json["radiusZ"] = water.radiusZ();
+    json["segments"] = water.segments();
+    json["baseColor"] = writeVec3(water.baseColor());
+    json["emissive"] = writeVec3(water.emissive());
+    json["absorption"] = water.absorption();
+    json["glintStrength"] = water.glintStrength();
+    json["glintPower"] = water.glintPower();
+    json["fresnelBias"] = water.fresnelBias();
+    json["fresnelScale"] = water.fresnelScale();
+    json["fresnelPower"] = water.fresnelPower();
+    json["noiseScale"] = water.noiseScale();
+    json["shoreFade"] = water.shoreFade();
+    json["scrollTimeScale"] = water.scrollTimeScale();
+    json["scrollSpeed"] = water.scrollSpeed();
+    json["noiseTiling"] = water.noiseTiling();
+    json["distortion"] = water.distortionEnabled();
+    json["absorptionOn"] = water.absorptionEnabled();
+    json["depthReject"] = water.depthRejectEnabled();
+    json["glint"] = water.glintEnabled();
+    json["shoreFadeOn"] = water.shoreFadeEnabled();
+    json["noiseMap"] = water.noiseMapFile();
+    return json;
+}
+
+void readWater(GameObject& object, const nlohmann::json& json, const std::string& path,
+              SceneLoadResult& result)
+{
+    Water* water = object.addComponent<Water>();
+    if (!water)
+    {
+        result.addError(path, "object already has a Water component");
+        return;
+    }
+    Water::Shape shape = Water::Shape::Plane;
+    const auto shapeField = json.find("shape");
+    if (shapeField != json.end() && shapeField->is_string() &&
+        waterShapeFromName(shapeField->get<std::string>(), shape))
+        water->setShape(shape);
+    water->setWidth(readNumberOr(json, "width", water->width()));
+    water->setDepth(readNumberOr(json, "depth", water->depth()));
+    water->setRadiusX(readNumberOr(json, "radiusX", water->radiusX()));
+    water->setRadiusZ(readNumberOr(json, "radiusZ", water->radiusZ()));
+    water->setSegments(static_cast<u32>(readNumberOr(json, "segments", static_cast<f32>(water->segments()))));
+    glm::vec3 color;
+    if (json.find("baseColor") != json.end() && readVec3(*json.find("baseColor"), color))
+        water->setBaseColor(color);
+    if (json.find("emissive") != json.end() && readVec3(*json.find("emissive"), color))
+        water->setEmissive(color);
+    water->setAbsorption(readNumberOr(json, "absorption", water->absorption()));
+    water->setGlintStrength(readNumberOr(json, "glintStrength", water->glintStrength()));
+    water->setGlintPower(readNumberOr(json, "glintPower", water->glintPower()));
+    water->setFresnelBias(readNumberOr(json, "fresnelBias", water->fresnelBias()));
+    water->setFresnelScale(readNumberOr(json, "fresnelScale", water->fresnelScale()));
+    water->setFresnelPower(readNumberOr(json, "fresnelPower", water->fresnelPower()));
+    water->setNoiseScale(readNumberOr(json, "noiseScale", water->noiseScale()));
+    water->setShoreFade(readNumberOr(json, "shoreFade", water->shoreFade()));
+    water->setScrollTimeScale(readNumberOr(json, "scrollTimeScale", water->scrollTimeScale()));
+    water->setScrollSpeed(readNumberOr(json, "scrollSpeed", water->scrollSpeed()));
+    water->setNoiseTiling(readNumberOr(json, "noiseTiling", water->noiseTiling()));
+    water->setDistortionEnabled(readBoolOr(json, "distortion", water->distortionEnabled()));
+    water->setAbsorptionEnabled(readBoolOr(json, "absorptionOn", water->absorptionEnabled()));
+    water->setDepthRejectEnabled(readBoolOr(json, "depthReject", water->depthRejectEnabled()));
+    water->setGlintEnabled(readBoolOr(json, "glint", water->glintEnabled()));
+    water->setShoreFadeEnabled(readBoolOr(json, "shoreFadeOn", water->shoreFadeEnabled()));
+    const auto noiseMap = json.find("noiseMap");
+    if (noiseMap != json.end() && noiseMap->is_string())
+        water->setNoiseMapFile(noiseMap->get<std::string>());
+    water->setActive(readBoolOr(json, "active", true));
+}
+
+nlohmann::json writeMirror(Mirror& mirror)
+{
+    nlohmann::json json{{"type", "Mirror"}, {"version", 1}, {"active", mirror.active()}};
+    json["strength"] = mirror.strength();
+    json["resolutionScale"] = mirror.resolutionScale();
+    json["bumpStrength"] = mirror.bumpStrength();
+    json["fovZoom"] = mirror.fovZoom();
+    json["farPlane"] = mirror.farPlane();
+    return json;
+}
+
+void readMirror(GameObject& object, const nlohmann::json& json, const std::string& path,
+               SceneLoadResult& result)
+{
+    Mirror* mirror = object.addComponent<Mirror>();
+    if (!mirror)
+    {
+        result.addError(path, "object already has a Mirror component");
+        return;
+    }
+    mirror->setStrength(readNumberOr(json, "strength", mirror->strength()));
+    mirror->setResolutionScale(readNumberOr(json, "resolutionScale", mirror->resolutionScale()));
+    mirror->setBumpStrength(readNumberOr(json, "bumpStrength", mirror->bumpStrength()));
+    mirror->setFovZoom(readNumberOr(json, "fovZoom", mirror->fovZoom()));
+    mirror->setFarPlane(readNumberOr(json, "farPlane", mirror->farPlane()));
+    mirror->setActive(readBoolOr(json, "active", true));
 }
 
 nlohmann::json writeMaterial(const Material& material);
@@ -2884,6 +3045,12 @@ nlohmann::json writeNavMeshSurface(NavMeshSurface& surface)
     json["navData"] = surface.navDataFile();
     const glm::vec3& seed = surface.groundSeed();
     json["groundSeed"] = {seed.x, seed.y, seed.z};
+    // Empty means "just the owner's own mesh", same as a scene saved before
+    // this list existed - so an old scene loads with the identical result.
+    nlohmann::json sources = nlohmann::json::array();
+    for (u32 i = 0; i < surface.sourceCount(); ++i)
+        sources.push_back(surface.sourceId(i));
+    json["sources"] = sources;
     json["cellSize"] = config.cellSize;
     json["cellHeight"] = config.cellHeight;
     json["agentHeight"] = config.agentHeight;
@@ -2936,6 +3103,28 @@ void readNavMeshSurface(GameObject& object, const nlohmann::json& json, const st
     if (seedField != json.end() && seedField->is_array() && seedField->size() == 3)
         surface->setGroundSeed(glm::vec3((*seedField)[0].get<f32>(), (*seedField)[1].get<f32>(),
                                          (*seedField)[2].get<f32>()));
+
+    // Resolved immediately, same as readTargetField() above: createObjects()
+    // already guarantees every id in the file exists by now. Missing or
+    // empty means an old scene, saved before this list existed - build()
+    // then falls back to the owner's own mesh exactly as it always has.
+    const auto sourcesField = json.find("sources");
+    if (sourcesField != json.end() && sourcesField->is_array())
+    {
+        for (const auto& entry : *sourcesField)
+        {
+            u64 sourceId = 0;
+            if (!readNonNegativeInteger(entry, sourceId) || sourceId == 0)
+            {
+                result.addWarning(path + ".sources", "not a valid id, ignored");
+                continue;
+            }
+            if (!object.scene() || !object.scene()->findGameObject(sourceId))
+                result.addWarning(path + ".sources", "object " + std::to_string(sourceId) +
+                                                          " does not exist");
+            surface->addSourceId(sourceId);
+        }
+    }
 
     const auto activeField = json.find("active");
     if (activeField != json.end() && activeField->is_boolean() && !activeField->get<bool>())
@@ -3701,6 +3890,15 @@ nlohmann::json writeRigidBody(Physics::RigidBody& body)
     json["restitution"] = body.restitution();
     json["collisionGroup"] = body.collisionGroup();
     json["collisionMask"] = body.collisionMask();
+    json["linearDamping"] = body.linearDamping();
+    json["angularDamping"] = body.angularDamping();
+    json["canSleep"] = body.canSleep();
+    json["sleepEpsilon"] = body.sleepEpsilon();
+    json["bullet"] = body.isBullet();
+    // Only when it was set by hand: left alone the tensor is derived from the
+    // shape and the mass on load, and writing a derived one back would pin it.
+    if (body.hasInertiaOverride())
+        json["inertiaTensor"] = writeMat3(body.inertiaTensor());
     json["enabled"] = body.enabled();
     return json;
 }
@@ -3784,6 +3982,11 @@ void readRigidBody(GameObject& object, const nlohmann::json& json, const std::st
     body->setRestitution(restitution);
     body->setCollisionGroup(collisionGroup);
     body->setCollisionMask(collisionMask);
+    body->setDamping(readNumberOr(json, "linearDamping", body->linearDamping()),
+                     readNumberOr(json, "angularDamping", body->angularDamping()));
+    body->setCanSleep(readBoolOr(json, "canSleep", body->canSleep()));
+    body->setSleepEpsilon(readNumberOr(json, "sleepEpsilon", body->sleepEpsilon()));
+    body->setBullet(readBoolOr(json, "bullet", body->isBullet()));
     body->setEnabled(readBoolOr(json, "enabled", true));
 
     const auto activeField = json.find("active");
@@ -3795,6 +3998,12 @@ void readRigidBody(GameObject& object, const nlohmann::json& json, const std::st
     // colliders outrank the shape field above once this body is real, and
     // now also reach its descendants (the implicit path never did).
     body->rebuildColliderShape();
+
+    // Last: setting the shape derives a tensor from it, so an authored one has
+    // to be written after that or it would be recomputed away.
+    glm::mat3 inertiaTensor(1.0f);
+    if (readMat3(json, "inertiaTensor", inertiaTensor))
+        body->setInertiaTensor(inertiaTensor);
 }
 
 // ----------------------------------------------------- Joint
@@ -4795,10 +5004,74 @@ nlohmann::json writeAnimator(Animator& animator)
     }
     json["clip"] = clip;
     json["time"] = time;
+
+    // Authored IK chains are part of the object, not of playback: without
+    // them here a chain vanishes on save, and undo - which restores the
+    // scene from exactly this - could never bring one back.
+    nlohmann::json chains = nlohmann::json::array();
+    for (u32 i = 0; i < animator.ikChainCount(); ++i)
+    {
+        const IKChain* chain = const_cast<Animator&>(animator).ikChain(i);
+        if (!chain)
+            continue;
+        nlohmann::json entry;
+        entry["tipBone"] = chain->tipBone;
+        entry["target"] = writeVec3(chain->target);
+        entry["length"] = chain->length;
+        entry["iterations"] = chain->iterations;
+        entry["enabled"] = chain->enabled;
+        nlohmann::json constraints = nlohmann::json::array();
+        const u32 linkCount = glm::min(chain->length, IKChain::MaxLinks);
+        for (u32 link = 0; link < linkCount; ++link)
+        {
+            const IKConstraint& constraint = chain->constraints[link];
+            nlohmann::json limits;
+            limits["enabled"] = constraint.enabled;
+            limits["minimum"] = writeVec3(constraint.minimum);
+            limits["maximum"] = writeVec3(constraint.maximum);
+            constraints.push_back(limits);
+        }
+        entry["constraints"] = constraints;
+        chains.push_back(entry);
+    }
+    json["ikChains"] = chains;
+
+    // A hand-authored pose - a character sat down to be placed in a car -
+    // is not playback state to be resampled, it IS the object: without it
+    // here, a scene reloads with the pose thrown away and the clip playing
+    // again. Written by bone NAME, which survives a re-import that renumbers
+    // bones, and only while pose editing is on, so an ordinary animated
+    // character does not carry a copy of one frame of its own clip.
+    json["poseEdit"] = animator.poseEditMode();
+    if (animator.poseEditMode())
+    {
+        const Skeleton* skeleton = animator.skeleton();
+        // Save the pre-IK source pose. Saving localPose() here would bake the
+        // solved joints while also saving the chain, so loading would apply
+        // IK a second time and compound the rotations again.
+        const std::vector<LocalPose>& pose = animator.authoredPose();
+        nlohmann::json bones = nlohmann::json::array();
+        if (skeleton && pose.size() == skeleton->boneCount())
+        {
+            for (u32 i = 0; i < skeleton->boneCount(); ++i)
+            {
+                const LocalPose& local = pose[i];
+                nlohmann::json entry;
+                entry["bone"] = skeleton->bone(i).name;
+                entry["position"] = writeVec3(local.position);
+                entry["rotation"] = {local.rotation.x, local.rotation.y, local.rotation.z,
+                                     local.rotation.w};
+                entry["scale"] = writeVec3(local.scale);
+                bones.push_back(entry);
+            }
+        }
+        json["pose"] = bones;
+    }
+
     // Known gap: AnimationLayer has no mode()/speed() getter (play()/
     // setSpeed() are setter-only), so PlayMode and playback speed cannot be
     // written back - a reload always restores Loop at speed 1. Only layer 0
-    // is covered; multi-layer blending and IK chains are not v1 scope.
+    // is covered; multi-layer blending is not v1 scope.
     return json;
 }
 
@@ -4858,6 +5131,92 @@ void readAnimator(GameObject& object, const nlohmann::json& json, const std::str
         animator->play(clip, PlayMode::Loop, 0.0f);
         if (animator->layerCount() > 0)
             animator->layer(0).seek(time);
+    }
+
+    // Pose edit mode goes on BEFORE the bones are written: with it off,
+    // update() resamples the clip into the pose every frame and would wipe
+    // what is restored here on the very next tick.
+    const bool poseEdit = readBoolOr(json, "poseEdit", false);
+    if (poseEdit)
+    {
+        animator->setPoseEditMode(true);
+        const auto poseField = json.find("pose");
+        const Skeleton* skeleton = animator->skeleton();
+        if (poseField != json.end() && poseField->is_array() && skeleton)
+        {
+            for (const nlohmann::json& entry : *poseField)
+            {
+                if (!entry.is_object())
+                    continue;
+                const auto nameField = entry.find("bone");
+                if (nameField == entry.end() || !nameField->is_string())
+                    continue;
+                const s32 bone = skeleton->findBone(nameField->get<std::string>().c_str());
+                if (bone < 0)
+                    continue;
+
+                LocalPose local = animator->localPose()[static_cast<usize>(bone)];
+                const auto positionField = entry.find("position");
+                if (positionField != entry.end())
+                    readVec3(*positionField, local.position);
+                const auto rotationField = entry.find("rotation");
+                if (rotationField != entry.end() && readQuat(*rotationField, local.rotation))
+                    local.rotation = glm::normalize(local.rotation);
+                const auto scaleField = entry.find("scale");
+                if (scaleField != entry.end())
+                    readVec3(*scaleField, local.scale);
+                animator->setBoneLocalPose(static_cast<u32>(bone), local);
+            }
+        }
+    }
+
+    // After bind(), so a chain is added against the skeleton its tip bone
+    // index was written for.
+    const auto chainsField = json.find("ikChains");
+    if (chainsField == json.end() || !chainsField->is_array())
+        return;
+    for (const nlohmann::json& entry : *chainsField)
+    {
+        if (!entry.is_object())
+            continue;
+        IKChain chain;
+        chain.tipBone = static_cast<s32>(readNumberOr(entry, "tipBone", -1.0f));
+        if (chain.tipBone < 0)
+            continue;
+        const auto targetField = entry.find("target");
+        if (targetField != entry.end())
+            readVec3(*targetField, chain.target);
+        chain.length = static_cast<u32>(
+            glm::max(1.0f, readNumberOr(entry, "length", static_cast<f32>(chain.length))));
+        chain.iterations = static_cast<u32>(
+            glm::max(1.0f, readNumberOr(entry, "iterations", static_cast<f32>(chain.iterations))));
+        chain.enabled = readBoolOr(entry, "enabled", chain.enabled);
+
+        const auto constraintsField = entry.find("constraints");
+        if (constraintsField != entry.end() && constraintsField->is_array())
+        {
+            u32 link = 0;
+            for (const nlohmann::json& limits : *constraintsField)
+            {
+                if (link >= IKChain::MaxLinks)
+                    break;
+                if (!limits.is_object())
+                {
+                    ++link;
+                    continue;
+                }
+                IKConstraint& constraint = chain.constraints[link];
+                constraint.enabled = readBoolOr(limits, "enabled", constraint.enabled);
+                const auto minimumField = limits.find("minimum");
+                if (minimumField != limits.end())
+                    readVec3(*minimumField, constraint.minimum);
+                const auto maximumField = limits.find("maximum");
+                if (maximumField != limits.end())
+                    readVec3(*maximumField, constraint.maximum);
+                ++link;
+            }
+        }
+        animator->addIKChain(chain);
     }
 }
 
@@ -5614,6 +5973,8 @@ nlohmann::json writeSoftBody(SoftBody& softBody)
     json["pinMode"] = softBodyPinModeName(softBody.pinMode());
     json["pinEpsilon"] = softBody.pinEpsilon();
     json["heightThreshold"] = softBody.heightThreshold();
+    json["leftAnchor"] = softBody.leftAnchorId();
+    json["rightAnchor"] = softBody.rightAnchorId();
     json["simulateInEditor"] = softBody.simulateInEditor();
     return json;
 }
@@ -5678,12 +6039,311 @@ void readSoftBody(GameObject& object, const nlohmann::json& json, const std::str
 
     softBody->setPinEpsilon(readNumberOr(json, "pinEpsilon", softBody->pinEpsilon()));
     softBody->setHeightThreshold(readNumberOr(json, "heightThreshold", softBody->heightThreshold()));
+
+    // Ids go in as ids: the object being read is not necessarily in a scene
+    // yet (Play/Stop rebuilds objects before attaching them), and the
+    // anchors resolve through the scene only when they are actually used.
+    u64 anchorId = 0;
+    const auto leftField = json.find("leftAnchor");
+    if (leftField != json.end() && readNonNegativeInteger(*leftField, anchorId))
+        softBody->setLeftAnchorId(anchorId);
+    const auto rightField = json.find("rightAnchor");
+    if (rightField != json.end() && readNonNegativeInteger(*rightField, anchorId))
+        softBody->setRightAnchorId(anchorId);
+
     softBody->setSimulateInEditor(
         readBoolOr(json, "simulateInEditor", softBody->simulateInEditor()));
 
     const auto activeField = json.find("active");
     if (activeField != json.end() && activeField->is_boolean() && !activeField->get<bool>())
         softBody->setActive(false);
+}
+
+// -------------------------------------------------------------- Vehicle
+
+nlohmann::json writeVehicleWheel(const Vehicle::WheelSetup& wheel)
+{
+    nlohmann::json json;
+    json["connectionLocal"] = writeVec3(wheel.connectionLocal);
+    json["directionLocal"] = writeVec3(wheel.directionLocal);
+    json["axleLocal"] = writeVec3(wheel.axleLocal);
+    json["restLength"] = wheel.restLength;
+    json["radius"] = wheel.radius;
+    json["isFrontWheel"] = wheel.isFrontWheel;
+    json["steers"] = wheel.steers;
+    json["powered"] = wheel.powered;
+    json["brakes"] = wheel.brakes;
+    json["visualObjectId"] = wheel.visualObjectId;
+    json["stiffness"] = wheel.stiffness;
+    json["dampingCompression"] = wheel.dampingCompression;
+    json["dampingRelaxation"] = wheel.dampingRelaxation;
+    json["frictionSlip"] = wheel.frictionSlip;
+    json["rollInfluence"] = wheel.rollInfluence;
+    json["maxSuspensionTravelCm"] = wheel.maxSuspensionTravelCm;
+    json["maxSuspensionForce"] = wheel.maxSuspensionForce;
+    return json;
+}
+
+void readVehicleWheel(const nlohmann::json& json, Vehicle::WheelSetup& wheel)
+{
+    readVec3(json.value("connectionLocal", nlohmann::json::array()), wheel.connectionLocal);
+    readVec3(json.value("directionLocal", nlohmann::json::array()), wheel.directionLocal);
+    readVec3(json.value("axleLocal", nlohmann::json::array()), wheel.axleLocal);
+    wheel.restLength = readNumberOr(json, "restLength", wheel.restLength);
+    wheel.radius = readNumberOr(json, "radius", wheel.radius);
+    wheel.isFrontWheel = readBoolOr(json, "isFrontWheel", wheel.isFrontWheel);
+    wheel.steers = readBoolOr(json, "steers", wheel.steers);
+    wheel.powered = readBoolOr(json, "powered", wheel.powered);
+    wheel.brakes = readBoolOr(json, "brakes", wheel.brakes);
+    const auto visualField = json.find("visualObjectId");
+    if (visualField != json.end())
+        readNonNegativeInteger(*visualField, wheel.visualObjectId);
+    wheel.stiffness = readNumberOr(json, "stiffness", wheel.stiffness);
+    wheel.dampingCompression = readNumberOr(json, "dampingCompression", wheel.dampingCompression);
+    wheel.dampingRelaxation = readNumberOr(json, "dampingRelaxation", wheel.dampingRelaxation);
+    wheel.frictionSlip = readNumberOr(json, "frictionSlip", wheel.frictionSlip);
+    wheel.rollInfluence = readNumberOr(json, "rollInfluence", wheel.rollInfluence);
+    wheel.maxSuspensionTravelCm =
+        readNumberOr(json, "maxSuspensionTravelCm", wheel.maxSuspensionTravelCm);
+    wheel.maxSuspensionForce = readNumberOr(json, "maxSuspensionForce", wheel.maxSuspensionForce);
+}
+
+nlohmann::json writeVehicle(Vehicle& vehicle)
+{
+    nlohmann::json json;
+    json["type"] = "Vehicle";
+    json["version"] = 1;
+    json["active"] = vehicle.active();
+    json["maxEngineForce"] = vehicle.maxEngineForce();
+    json["maxBrakeForce"] = vehicle.maxBrakeForce();
+    json["maxSteerAngle"] = vehicle.maxSteerAngle();
+    json["maxSpeedKmh"] = vehicle.maxSpeedKmh();
+    json["autoThrottle"] = vehicle.autoThrottle();
+
+    nlohmann::json wheels = nlohmann::json::array();
+    for (u32 i = 0; i < vehicle.wheelCount(); ++i)
+        wheels.push_back(writeVehicleWheel(vehicle.wheelSetup(i)));
+    json["wheels"] = wheels;
+    return json;
+}
+
+void readVehicle(GameObject& object, const nlohmann::json& json, const std::string& path,
+                 SceneLoadResult& result)
+{
+    Vehicle* vehicle = object.addComponent<Vehicle>();
+    if (!vehicle)
+    {
+        result.addError(path, "object already has a Vehicle component");
+        return;
+    }
+
+    vehicle->setMaxEngineForce(readNumberOr(json, "maxEngineForce", vehicle->maxEngineForce()));
+    vehicle->setMaxBrakeForce(readNumberOr(json, "maxBrakeForce", vehicle->maxBrakeForce()));
+    vehicle->setMaxSteerAngle(readNumberOr(json, "maxSteerAngle", vehicle->maxSteerAngle()));
+    vehicle->setMaxSpeedKmh(readNumberOr(json, "maxSpeedKmh", 0.0f));
+    vehicle->setAutoThrottle(readNumberOr(json, "autoThrottle", 0.0f));
+
+    const auto wheelsField = json.find("wheels");
+    if (wheelsField != json.end() && wheelsField->is_array())
+    {
+        for (const nlohmann::json& wheelJson : *wheelsField)
+        {
+            Vehicle::WheelSetup setup;
+            readVehicleWheel(wheelJson, setup);
+            vehicle->addWheel(setup);
+        }
+    }
+
+    const auto activeField = json.find("active");
+    if (activeField != json.end() && activeField->is_boolean() && !activeField->get<bool>())
+        vehicle->setActive(false);
+}
+
+// ---------------------------------------------------------- Motorcycle
+
+nlohmann::json writeMotorcycleWheel(const Motorcycle::WheelSetup& wheel)
+{
+    nlohmann::json json;
+    json["connectionLocal"] = writeVec3(wheel.connectionLocal);
+    json["directionLocal"] = writeVec3(wheel.directionLocal);
+    json["axleLocal"] = writeVec3(wheel.axleLocal);
+    json["restLength"] = wheel.restLength;
+    json["radius"] = wheel.radius;
+    json["visualObjectId"] = wheel.visualObjectId;
+    json["stiffness"] = wheel.stiffness;
+    json["dampingCompression"] = wheel.dampingCompression;
+    json["dampingRelaxation"] = wheel.dampingRelaxation;
+    json["frictionSlip"] = wheel.frictionSlip;
+    json["rollInfluence"] = wheel.rollInfluence;
+    json["maxSuspensionTravelCm"] = wheel.maxSuspensionTravelCm;
+    json["maxSuspensionForce"] = wheel.maxSuspensionForce;
+    return json;
+}
+
+void readMotorcycleWheel(const nlohmann::json& json, Motorcycle::WheelSetup& wheel)
+{
+    readVec3(json.value("connectionLocal", nlohmann::json::array()), wheel.connectionLocal);
+    readVec3(json.value("directionLocal", nlohmann::json::array()), wheel.directionLocal);
+    readVec3(json.value("axleLocal", nlohmann::json::array()), wheel.axleLocal);
+    wheel.restLength = readNumberOr(json, "restLength", wheel.restLength);
+    wheel.radius = readNumberOr(json, "radius", wheel.radius);
+    const auto visualField = json.find("visualObjectId");
+    if (visualField != json.end())
+        readNonNegativeInteger(*visualField, wheel.visualObjectId);
+    wheel.stiffness = readNumberOr(json, "stiffness", wheel.stiffness);
+    wheel.dampingCompression = readNumberOr(json, "dampingCompression", wheel.dampingCompression);
+    wheel.dampingRelaxation = readNumberOr(json, "dampingRelaxation", wheel.dampingRelaxation);
+    wheel.frictionSlip = readNumberOr(json, "frictionSlip", wheel.frictionSlip);
+    wheel.rollInfluence = readNumberOr(json, "rollInfluence", wheel.rollInfluence);
+    wheel.maxSuspensionTravelCm =
+        readNumberOr(json, "maxSuspensionTravelCm", wheel.maxSuspensionTravelCm);
+    wheel.maxSuspensionForce = readNumberOr(json, "maxSuspensionForce", wheel.maxSuspensionForce);
+}
+
+nlohmann::json writeMotorcycle(Motorcycle& motorcycle)
+{
+    nlohmann::json json;
+    json["type"] = "Motorcycle";
+    json["version"] = 1;
+    json["active"] = motorcycle.active();
+    json["maxEngineForce"] = motorcycle.maxEngineForce();
+    json["maxBrakeForce"] = motorcycle.maxBrakeForce();
+    json["maxSteerAngle"] = motorcycle.maxSteerAngle();
+    json["maxSpeedKmh"] = motorcycle.maxSpeedKmh();
+    json["autoThrottle"] = motorcycle.autoThrottle();
+    json["casterAngle"] = motorcycle.casterAngle();
+    json["maxLeanAngle"] = motorcycle.maxLeanAngle();
+    json["leanSpringConstant"] = motorcycle.leanSpringConstant();
+    json["leanSpringDamping"] = motorcycle.leanSpringDamping();
+    json["leanSpringIntegrationCoefficient"] = motorcycle.leanSpringIntegrationCoefficient();
+    json["leanSpringIntegrationCoefficientDecay"] =
+        motorcycle.leanSpringIntegrationCoefficientDecay();
+    json["leanSmoothingFactor"] = motorcycle.leanSmoothingFactor();
+    json["leanControllerEnabled"] = motorcycle.leanControllerEnabled();
+    json["frontWheel"] = writeMotorcycleWheel(motorcycle.frontWheel());
+    json["rearWheel"] = writeMotorcycleWheel(motorcycle.rearWheel());
+    return json;
+}
+
+void readMotorcycle(GameObject& object, const nlohmann::json& json, const std::string& path,
+                    SceneLoadResult& result)
+{
+    Motorcycle* motorcycle = object.addComponent<Motorcycle>();
+    if (!motorcycle)
+    {
+        result.addError(path, "object already has a Motorcycle component");
+        return;
+    }
+
+    motorcycle->setMaxEngineForce(
+        readNumberOr(json, "maxEngineForce", motorcycle->maxEngineForce()));
+    motorcycle->setMaxBrakeForce(
+        readNumberOr(json, "maxBrakeForce", motorcycle->maxBrakeForce()));
+    motorcycle->setMaxSteerAngle(
+        readNumberOr(json, "maxSteerAngle", motorcycle->maxSteerAngle()));
+    motorcycle->setMaxSpeedKmh(readNumberOr(json, "maxSpeedKmh", 0.0f));
+    motorcycle->setAutoThrottle(readNumberOr(json, "autoThrottle", 0.0f));
+    motorcycle->setCasterAngle(readNumberOr(json, "casterAngle", motorcycle->casterAngle()));
+    motorcycle->setMaxLeanAngle(readNumberOr(json, "maxLeanAngle", motorcycle->maxLeanAngle()));
+    motorcycle->setLeanSpringConstant(
+        readNumberOr(json, "leanSpringConstant", motorcycle->leanSpringConstant()));
+    motorcycle->setLeanSpringDamping(
+        readNumberOr(json, "leanSpringDamping", motorcycle->leanSpringDamping()));
+    motorcycle->setLeanSpringIntegrationCoefficient(readNumberOr(
+        json, "leanSpringIntegrationCoefficient", motorcycle->leanSpringIntegrationCoefficient()));
+    motorcycle->setLeanSpringIntegrationCoefficientDecay(
+        readNumberOr(json, "leanSpringIntegrationCoefficientDecay",
+                    motorcycle->leanSpringIntegrationCoefficientDecay()));
+    motorcycle->setLeanSmoothingFactor(
+        readNumberOr(json, "leanSmoothingFactor", motorcycle->leanSmoothingFactor()));
+    motorcycle->setLeanControllerEnabled(
+        readBoolOr(json, "leanControllerEnabled", motorcycle->leanControllerEnabled()));
+
+    const auto frontField = json.find("frontWheel");
+    if (frontField != json.end())
+    {
+        Motorcycle::WheelSetup setup = motorcycle->frontWheel();
+        readMotorcycleWheel(*frontField, setup);
+        motorcycle->frontWheel() = setup;
+    }
+    const auto rearField = json.find("rearWheel");
+    if (rearField != json.end())
+    {
+        Motorcycle::WheelSetup setup = motorcycle->rearWheel();
+        readMotorcycleWheel(*rearField, setup);
+        motorcycle->rearWheel() = setup;
+    }
+    motorcycle->markDirty();
+
+    const auto activeField = json.find("active");
+    if (activeField != json.end() && activeField->is_boolean() && !activeField->get<bool>())
+        motorcycle->setActive(false);
+}
+
+// -------------------------------------------------------------- SkidMarks
+
+nlohmann::json writeSkidMarks(SkidMarks& skidMarks)
+{
+    nlohmann::json json;
+    json["type"] = "SkidMarks";
+    json["version"] = 1;
+    json["active"] = skidMarks.active();
+    json["width"] = skidMarks.width();
+    json["slipThreshold"] = skidMarks.slipThreshold();
+    json["lifetime"] = skidMarks.lifetime();
+    json["maxPointsPerWheel"] = skidMarks.maxPointsPerWheel();
+    json["groundOffset"] = skidMarks.groundOffset();
+    json["color"] = skidMarks.color().value();
+    json["opacity"] = skidMarks.opacity();
+    json["minDistance"] = skidMarks.minDistance();
+
+    nlohmann::json wheels = nlohmann::json::array();
+    for (u32 i = 0; i < SkidMarks::MaxWheels; ++i)
+        wheels.push_back(skidMarks.wheelEnabled(i));
+    json["wheelEnabled"] = wheels;
+    return json;
+}
+
+void readSkidMarks(GameObject& object, const nlohmann::json& json, const std::string& path,
+                   SceneLoadResult& result)
+{
+    SkidMarks* skidMarks = object.addComponent<SkidMarks>();
+    if (!skidMarks)
+    {
+        result.addError(path, "object already has a SkidMarks component");
+        return;
+    }
+
+    skidMarks->setWidth(readNumberOr(json, "width", skidMarks->width()));
+    skidMarks->setSlipThreshold(readNumberOr(json, "slipThreshold", skidMarks->slipThreshold()));
+    skidMarks->setLifetime(readNumberOr(json, "lifetime", skidMarks->lifetime()));
+    const auto maxPointsField = json.find("maxPointsPerWheel");
+    if (maxPointsField != json.end() && maxPointsField->is_number_unsigned())
+        skidMarks->setMaxPointsPerWheel(maxPointsField->get<u32>());
+    skidMarks->setGroundOffset(readNumberOr(json, "groundOffset", skidMarks->groundOffset()));
+    const auto colorField = json.find("color");
+    if (colorField != json.end() && colorField->is_number_unsigned())
+        skidMarks->setColor(Color(colorField->get<u32>()));
+    skidMarks->setOpacity(readNumberOr(json, "opacity", skidMarks->opacity()));
+    skidMarks->setMinDistance(readNumberOr(json, "minDistance", skidMarks->minDistance()));
+
+    const auto wheelsField = json.find("wheelEnabled");
+    if (wheelsField != json.end() && wheelsField->is_array())
+    {
+        u32 index = 0;
+        for (const nlohmann::json& enabledJson : *wheelsField)
+        {
+            if (index >= SkidMarks::MaxWheels)
+                break;
+            if (enabledJson.is_boolean())
+                skidMarks->setWheelEnabled(index, enabledJson.get<bool>());
+            ++index;
+        }
+    }
+
+    const auto activeField = json.find("active");
+    if (activeField != json.end() && activeField->is_boolean() && !activeField->get<bool>())
+        skidMarks->setActive(false);
 }
 
 // -------------------------------------------------------------- MorphRenderer
@@ -5934,7 +6594,7 @@ struct ComponentReadContext
 // silently. On a break: add the writer and its reader, or list the type in
 // the "Not written" note at the bottom of writeComponents() with the reason,
 // then update this count.
-static_assert(static_cast<u8>(ComponentType::Count) == 56,
+static_assert(static_cast<u8>(ComponentType::Count) == 61,
               "ComponentType changed - teach writeComponents()/readComponent() about it (or "
               "record why it is deliberately not serialized) before updating this count");
 
@@ -6035,12 +6695,17 @@ nlohmann::json writeComponents(GameObject& object)
     appendComponents<Hair>(object, array, writeHair);
     appendComponents<Forest>(object, array, writeForest);
     appendComponents<Ocean>(object, array, writeOcean);
+    appendComponents<Water>(object, array, writeWater);
+    appendComponents<Mirror>(object, array, writeMirror);
     appendComponents<VoxelWorldComponent>(object, array, writeVoxelWorld);
     appendComponents<ZenBehaviour>(object, array, writeZenBehaviour);
     appendComponents<Agent>(object, array, writeAgent);
     appendComponents<Obstacle>(object, array, writeObstacle);
     appendComponents<Ragdoll>(object, array, writeRagdoll);
     appendComponents<SoftBody>(object, array, writeSoftBody);
+    appendComponents<Vehicle>(object, array, writeVehicle);
+    appendComponents<Motorcycle>(object, array, writeMotorcycle);
+    appendComponents<SkidMarks>(object, array, writeSkidMarks);
     appendComponents<Fracture>(object, array, writeFracture);
     appendComponents<MorphRenderer>(object, array, writeMorphRenderer);
     appendComponents<TagAttachment>(object, array, writeTagAttachment);
@@ -6114,6 +6779,10 @@ void readComponent(GameObject& object, const nlohmann::json& json, const std::st
         readForest(object, json, path, result);
     else if (type == "Ocean")
         readOcean(object, json, path, result);
+    else if (type == "Water")
+        readWater(object, json, path, result);
+    else if (type == "Mirror")
+        readMirror(object, json, path, result);
     else if (type == "VoxelWorld")
         readVoxelWorld(object, json, path, result);
     else if (type == "CharacterController")
@@ -6180,6 +6849,12 @@ void readComponent(GameObject& object, const nlohmann::json& json, const std::st
         readRagdoll(object, json, path, result);
     else if (type == "SoftBody")
         readSoftBody(object, json, path, result);
+    else if (type == "Vehicle")
+        readVehicle(object, json, path, result);
+    else if (type == "Motorcycle")
+        readMotorcycle(object, json, path, result);
+    else if (type == "SkidMarks")
+        readSkidMarks(object, json, path, result);
     else if (type == "Fracture")
         readFracture(object, json, path, result);
     else if (type == "ParticleEffect")
