@@ -64,6 +64,7 @@ private:
     friend class ManualMesh;
     friend class TiledTerrain;
     friend class Water;
+    friend class VoxelWorldComponent;
 
     explicit MeshRenderer(MeshHandle mesh = MeshHandle());
     void setGeneratedBy(Component* component);

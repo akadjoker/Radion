@@ -57,7 +57,8 @@ option(RADION_BUILD_RUNNER "Build the standalone Radion game runner" ON)
 option(RADION_BUILD_BLENDER "Build the Radion Blender tool" ON)
 option(RADION_BUILD_VOXEL_DEMO "Build the voxel terrain demo" ON)
 option(RADION_BUILD_BISTRO_DEMO "Build the large scene demo" ON)
- 
+option(RADION_BUILD_IMPORT_DEMO "Build the glTF/FBX import demo" ON)
+
 
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 include(RadionOptions)
@@ -121,6 +122,10 @@ endif()
 
 if(RADION_BUILD_BISTRO_DEMO)
     add_subdirectory(examples/bistro_demo)
+endif()
+
+if(RADION_BUILD_IMPORT_DEMO)
+    add_subdirectory(examples/import_demo)
 endif()
 
 # Small enough to always build: it is what the physics and AI work is checked

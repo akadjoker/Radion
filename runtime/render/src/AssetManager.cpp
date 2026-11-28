@@ -69,11 +69,6 @@ AssetManager::AssetManager()
     mMeshLoader.addImporter(new FbxImporter());
 }
 
-bool AssetManager::importMesh(const std::string& filename, MeshData& out)
-{
-    return mMeshLoader.load(filename, out);
-}
-
 namespace
 {
 std::string lowerExtension(const std::string& file)
@@ -87,6 +82,26 @@ std::string lowerExtension(const std::string& file)
     return extension;
 }
 } // namespace
+
+bool AssetManager::importMesh(const std::string& filename, MeshData& out)
+{
+    if (!mMeshLoader.load(filename, out))
+        return false;
+    // FbxImporter and MS3DImporter both emit one vertex per face-corner
+    // (ofbx::Geometry has no shared-vertex index stream, unlike
+    // ObjImporter's VertexKey dedup; MS3DImporter.cpp's per-triangle loop
+    // pushes a fresh vertex per corner the same way) - weld here so such a
+    // mesh does not carry ~3x the vertices its triangle count needs.
+    // weldVertices() only merges corners that match on every stream
+    // (position, normal, uv, tangent, skin), so a real UV seam or hard edge
+    // still keeps its separate vertices. GltfImporter, ObjImporter,
+    // B3DImporter, C3DSImporter, OgreMeshImporter and RadionMeshImporter
+    // all already emit genuinely shared/indexed vertices and don't need it.
+    const std::string extension = lowerExtension(filename);
+    if (extension == "fbx" || extension == "ms3d")
+        weldVertices(out);
+    return true;
+}
 
 bool AssetManager::importSkeleton(const std::string& file, Skeleton& skeleton)
 {

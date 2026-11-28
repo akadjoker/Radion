@@ -1,0 +1,12 @@
+{
+    "activeScene": "Scenes/main.scene.json",
+    "assetRoot": "Assets",
+    "format": "radion-project",
+    "name": "racer",
+    "scenes": [
+        "Scenes/NewScene.scene.json",
+        "Scenes/main.scene.json"
+    ],
+    "searchPaths": [],
+    "version": 1
+}

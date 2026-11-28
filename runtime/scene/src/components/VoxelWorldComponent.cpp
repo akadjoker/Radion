@@ -625,7 +625,9 @@ void VoxelWorldComponent::applyChunkMesh(Voxel::ChunkCoord coordinate,
         render.object = owner()->scene()->createGameObject("Voxel.Chunk");
         if (render.object)
         {
-            render.object->addComponent<MeshRenderer>(render.mesh);
+            MeshRenderer* renderer = render.object->addComponent<MeshRenderer>(render.mesh);
+            if (renderer)
+                renderer->setGeneratedBy(this);
             render.object->setPosition(
                 glm::vec3(static_cast<f32>(coordinate.x * Voxel::VoxelChunk::Size),
                           static_cast<f32>(coordinate.y * Voxel::VoxelChunk::Size),
